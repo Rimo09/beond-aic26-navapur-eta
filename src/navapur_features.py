@@ -1,0 +1,133 @@
+"""Feature engineering for the Navapur delivery-time model (AIC 2026).
+
+Every time-dependent feature for an order uses only training orders that were
+placed AND delivered before that order was placed (organisers' ruling, 21 Dec 2026).
+"""
+import numpy as np
+import pandas as pd
+
+EPOCH = pd.Timestamp("2026-10-01")
+PAY_MAP = {"upi": "upi", "card": "card", "wallet": "wallet", "cod": "cash",
+           "cash": "cash", "cash_on_delivery": "cash"}
+VEH_MAP = {"motorcycle": "motorcycle", "bike": "motorcycle", "scooty": "scooter",
+           "scooter": "scooter", "electric_scooter": "ev", "ev": "ev",
+           "e-scooter": "ev", "bicycle": "bicycle", "cycle": "bicycle"}
+CATS = {
+    "partner": ["A", "B", "C"],
+    "pay": ["card", "cash", "upi", "wallet"],
+    "veh": ["bicycle", "ev", "motorcycle", "scooter"],
+    "cuisine": ["Biryani", "Cafe", "Chinese", "Desserts", "Fast Food",
+                "North Indian", "Pizza", "South Indian"],
+}
+
+
+def clean(df):
+    """Detect the partner system, parse time to IST, normalise labels, add distance."""
+    df = df.copy()
+    s = df["order_time"].astype(str).str.strip()
+    df["partner"] = np.where(s.str.endswith("Z"), "C", np.where(s.str[2] == "-", "B", "A"))
+    t = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    m = df.partner == "A"; t[m] = pd.to_datetime(s[m], format="%Y-%m-%d %H:%M:%S")
+    m = df.partner == "B"; t[m] = pd.to_datetime(s[m], format="%d-%m-%Y %H:%M")
+    m = df.partner == "C"  # partner C logs UTC -> convert to IST
+    t[m] = pd.to_datetime(s[m], format="%Y-%m-%dT%H:%M:%SZ") + pd.Timedelta(hours=5, minutes=30)
+    df["t"] = t
+    la1, lo1, la2, lo2 = [np.radians(df[c]) for c in
+                          ["restaurant_lat", "restaurant_lon", "drop_lat", "drop_lon"]]
+    a = np.sin((la2 - la1) / 2) ** 2 + np.cos(la1) * np.cos(la2) * np.sin((lo2 - lo1) / 2) ** 2
+    df["dist_km"] = 2 * 6371.0 * np.arcsin(np.sqrt(a))
+    df["pay"] = df.payment_method.astype(str).str.lower().map(PAY_MAP)
+    df["veh"] = df.rider_vehicle.astype(str).str.lower().map(VEH_MAP)
+    bad = df.pay.isna() | df.veh.isna() | df.t.isna()
+    if bad.any():
+        raise ValueError(f"Unrecognised payment, vehicle or time format in rows: {list(df.index[bad][:10])}")
+    df["tmin"] = (df.t - EPOCH).dt.total_seconds() / 60
+    df["k_rider"] = (df.partner + "_" + df.veh + "_" + df.rider_age.astype(float).fillna(-1).astype(str)
+                     + "_" + df.rider_rating.astype(float).astype(str))
+    df["k_rest3"] = df.restaurant_lat.round(3).astype(str) + "_" + df.restaurant_lon.round(3).astype(str)
+    df["k_date"] = df.t.dt.strftime("%Y-%m-%d")
+    return df
+
+
+def base_features(df):
+    X = pd.DataFrame(index=df.index)
+    for c in ["restaurant_lat", "restaurant_lon", "drop_lat", "drop_lon", "restaurant_rating",
+              "items_count", "order_value", "rider_age", "rider_rating", "dist_km"]:
+        X[c] = df[c].astype(float)
+    X["dlat"] = df.drop_lat - df.restaurant_lat
+    X["dlon"] = df.drop_lon - df.restaurant_lon
+    X["manh"] = X.dlat.abs() * 111 + X.dlon.abs() * 106.6
+    X["bearing"] = np.degrees(np.arctan2(X.dlon, X.dlat))
+    t = df.t
+    X["hour"] = t.dt.hour + t.dt.minute / 60
+    X["dow"] = t.dt.dayofweek
+    X["doy"] = (t - EPOCH).dt.days
+    X["dom"] = t.dt.day
+    for c in ["partner", "pay", "veh", "cuisine"]:
+        X[c] = pd.Categorical(df[c], categories=CATS[c])
+    X["age_na"] = df.rider_age.isna().astype(int)
+    X["val_per_item"] = df.order_value / df.items_count
+    for ang in [15, 30, 45, 60]:
+        r = np.radians(ang)
+        for pre in ["restaurant", "drop"]:
+            X[f"{pre}_rot{ang}"] = X[pre + "_lat"] * np.cos(r) + X[pre + "_lon"] * np.sin(r)
+    return X
+
+
+def fit_residual(train):
+    """Per-partner straight-line fit of minutes on distance; returns coefficients."""
+    return {p: np.polyfit(g.dist_km, g.delivery_minutes, 1) for p, g in train.groupby("partner")}
+
+
+def residuals(train, coefs):
+    r = train.delivery_minutes.astype(float).copy()
+    for p, co in coefs.items():
+        m = train.partner == p
+        r[m] = train.delivery_minutes[m] - np.polyval(co, train.dist_km[m])
+    return r.values
+
+
+def past_encoding(src_key, src_done, src_r, q_key, q_t, smooth=10):
+    """Smoothed mean of residuals over source orders with the same key that were
+    delivered strictly before the query order was placed. Returns (mean, count)."""
+    S = pd.DataFrame({"k": src_key, "t": src_done, "r": src_r, "q": 0, "i": -1})
+    Q = pd.DataFrame({"k": q_key, "t": q_t, "r": 0.0, "q": 1, "i": np.arange(len(q_key))})
+    A = pd.concat([S, Q], ignore_index=True).sort_values(
+        ["k", "t", "q"], ascending=[True, True, False], kind="mergesort")
+    A["cs"] = A.r * (1 - A.q)
+    A["cn"] = 1 - A.q
+    g = A.groupby("k", sort=False)
+    A["cs"] = g.cs.cumsum()
+    A["cn"] = g.cn.cumsum()
+    Qa = A[A.q == 1].sort_values("i")
+    return Qa.cs.values / (Qa.cn.values + smooth), Qa.cn.values
+
+
+def add_past(Xq, q, hist, names):
+    """hist: cleaned training orders with columns k_*, tmin, delivery_minutes, resid."""
+    Xq = Xq.copy()
+    done = hist.tmin.values + hist.delivery_minutes.values
+    for k in names:
+        e, n = past_encoding(hist["k_" + k].values, done, hist.resid.values,
+                             q["k_" + k].values, q.tmin.values)
+        Xq["pe_" + k] = e
+        Xq["pn_" + k] = n
+    return Xq
+
+
+CAT_PAST = ["rider", "date"]
+LGB_PAST = ["rider", "rest3", "date"]
+
+
+def features_cat(q, hist):
+    X = base_features(q)
+    X["rider_id"] = q.k_rider.values
+    X["rest_id"] = q.k_rest3.values
+    X = add_past(X, q, hist, CAT_PAST)
+    for c in ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id"]:
+        X[c] = X[c].astype(str)
+    return X
+
+
+def features_lgb(q, hist):
+    return add_past(base_features(q), q, hist, LGB_PAST)

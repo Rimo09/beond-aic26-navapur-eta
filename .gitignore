@@ -1,0 +1,5 @@
+data/*.csv
+outputs/
+offline/models/
+__pycache__/
+*.npy

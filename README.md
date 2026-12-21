@@ -1,0 +1,42 @@
+# Beond · AIC 2026 · Navapur food delivery time prediction
+
+**AI Confluence 2026 Hackathon, IIT Guwahati.** We predict how many minutes each food order in the fictional city of Navapur took to deliver. Scoring is RMSE in minutes.
+
+| Model | 5-fold CV RMSE | Public RMSE |
+| --- | --- | --- |
+| Predict the average | 18.51 | |
+| Starter notebook | about 17.9 | |
+| LightGBM after cleaning (baseline) | 6.79 | |
+| CatBoost + LightGBM blend, rule-compliant | 6.16 | 6.078 |
+| **Final: 3 CatBoost + 3-seed LightGBM blend** | **6.09** | |
+
+## Key discoveries
+
+1. **The data is merged from three partner systems.** You can tell them apart by the `order_time` format: A `2026-11-04 00:18:25` (37,200 train rows), B `22-11-2026 08:45` (31,648) and C `2026-11-04T00:18:25Z` (8,534).
+2. **Partner C logs time in UTC.** Its order hours peak at 2 pm until shifted by +5:30, after which it matches A and B.
+3. **Partner C deliveries take about 10 minutes longer at every distance.** It looks like C starts or stops the clock differently (intercept 33.8 vs about 23 minutes; similar minutes per km).
+4. **Twelve vehicle spellings and eleven payment spellings** collapse to 4 vehicles and 4 payment methods.
+5. **Partners differ in precision.** B rounds ratings to 0.5 and misses rider age 25% of the time; C uses 2-decimal ratings and order values.
+6. **Riders and restaurants can be recognised without IDs.** Partner + vehicle + age + rating identifies about 300 riders, and rounded coordinates give about 840 restaurant locations. Rider speed is the strongest learned effect.
+7. **Slow days.** About 20 of 120 days run 5+ minutes slower, with 24% more orders, hitting bicycles and EVs hardest. These are probably rain or event days.
+
+## Method
+
+* **Cleaning:** detect the partner, convert C to IST, normalise labels, haversine and Manhattan distance, bearing, rotated coordinates, time of day, weekday and day of season.
+* **Rule-compliant history features:** rider speed, restaurant speed and "how slow is today so far" are smoothed averages of residual minutes, using only training orders that were placed *and delivered* before the order being predicted (`src/navapur_features.py`, `past_encoding`). This follows the organisers' ruling of 21 Dec 2026 on time-dependent features.
+* **Models:** CatBoost (depth 8, rider and restaurant as categorical IDs) and LightGBM (15 leaves), both trained on log(minutes).
+* **Validation:** 5-fold shuffled KFold (seed 42). Train and test cover the same dates. A shuffled-label check scores 18.51, so there is no leakage.
+* **Blend:** non-negative least squares on out-of-fold predictions, weights in `outputs/blend.json`.
+
+## Reproduce
+
+```
+pip install -r requirements.txt
+# put train.csv and test.csv in data/
+python src/pipeline.py --data data --out outputs     # about 3 hours on 4 CPU cores
+```
+This writes `outputs/submission.csv`. Use `--only cat_d8_s42` to train a single model as a quick check.
+
+`notebooks/navapur_eta.ipynb` (also on Colab) walks through every discovery with charts.
+
+`offline/` contains a small tool that predicts one order typed in by hand, or a CSV, from saved models with no internet.
