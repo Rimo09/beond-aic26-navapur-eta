@@ -13,7 +13,7 @@ import numpy as np, pandas as pd
 import catboost as cb, lightgbm as lgb
 from scipy.optimize import nnls
 from sklearn.model_selection import KFold
-from navapur_features import (clean, fit_residual, residuals, features_cat, features_lgb,
+from navapur_features import (clean, base_features, geometry, WORK_COLS, fit_residual, residuals, features_cat, features_lgb,
                               features_cat_v3, features_lgb_v3, features_cat_v4, features_lgb_v4,
                               add_true_restaurants, add_workload, add_drop_clusters)
 
@@ -99,6 +99,34 @@ def run_model(name, tr, te, out):
     print(f"{name}: CV RMSE {cv:.4f}, final iters {n}, {time.time()-t0:.0f}s", flush=True)
 
 
+def stack_features(q, pred):
+    X = pd.concat([base_features(q), geometry(q)], axis=1)
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    X["pred"] = pred
+    return X
+
+
+def stack(tr, te, oof_pred, test_pred):
+    """Second stage: LightGBM learns what the blend still gets wrong (mostly bicycles and
+    long trips), from the order's own features plus the blend's prediction. Trained on
+    out-of-fold blend predictions, so it never sees a prediction made with its own label."""
+    y = tr.delivery_minutes.values
+    e = y - oof_pred
+    Xa, Xt = stack_features(tr, oof_pred), stack_features(te, test_pred)
+    corr, its = np.zeros(len(y)), []
+    prm = dict(learning_rate=0.03, num_leaves=31, min_child_samples=100, subsample=0.8, subsample_freq=1,
+               colsample_bytree=0.8, verbose=-1, random_state=0)
+    for a, b in KFold(5, shuffle=True, random_state=7).split(Xa):
+        m = lgb.LGBMRegressor(n_estimators=5000, **prm)
+        m.fit(Xa.iloc[a], e[a], eval_set=[(Xa.iloc[b], e[b])], callbacks=[lgb.early_stopping(200, verbose=False)])
+        corr[b] = m.predict(Xa.iloc[b])
+        its.append(m.best_iteration_)
+    m = lgb.LGBMRegressor(n_estimators=int(np.mean(its) * 1.1), **prm).fit(Xa, e)
+    cv2 = float(np.sqrt(np.mean((e - corr) ** 2)))
+    return oof_pred + corr, test_pred + m.predict(Xt), cv2
+
+
 def blend(tr, te, out):
     y = tr.delivery_minutes.values
     ld = lambda p, n: np.load(os.path.join(out, f"{p}_{n}.npy"))
@@ -110,12 +138,13 @@ def blend(tr, te, out):
     T = np.column_stack([cols[n][1] for n in names])
     w, _ = nnls(O, y)       # weights sum to about 1.014: also corrects the log-target's slight under-prediction
     cv = float(np.sqrt(np.mean((O @ w - y) ** 2)))
-    p = np.clip(T @ w, y.min(), y.max())
+    po, pt, cv2 = stack(tr, te, O @ w, T @ w)
+    p = np.clip(pt, y.min(), y.max())
     sub = pd.DataFrame({"id": te.id.values, "delivery_minutes": np.round(p, 3)})
     sub.to_csv(os.path.join(out, "submission.csv"), index=False)
-    json.dump({"weights": dict(zip(names, map(float, w))), "cv_rmse": cv},
+    json.dump({"weights": dict(zip(names, map(float, w))), "cv_rmse": cv, "cv_rmse_after_stack": cv2},
               open(os.path.join(out, "blend.json"), "w"), indent=1)
-    print("blend weights", dict(zip(names, np.round(w, 4))), f"CV RMSE {cv:.4f}")
+    print("blend weights", dict(zip(names, np.round(w, 4))), f"CV RMSE {cv:.4f}, after stacking {cv2:.4f}")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@
 | CatBoost + LightGBM blend, rule-compliant | 6.16 | 6.078 |
 | 3 CatBoost + 3-seed LightGBM blend | 6.09 | |
 | + true restaurants and rider workload | 5.92 | 5.895 |
-| **Final: + similar-route history, route geometry, drop points** | **5.76** | |
+| + similar-route history, route geometry, drop points | 5.76 | |
+| **Final: + second-stage correction model** | **5.73** | |
 
 ## Key discoveries
 
@@ -33,6 +34,7 @@
 * **Models:** CatBoost (depth 8, rider, restaurant and drop point as categorical IDs) on log(minutes), and LightGBM (15 leaves) on log or raw minutes.
 * **Validation:** 5-fold shuffled KFold (seed 42). Train and test cover the same dates. A shuffled-label check scores 18.51, so there is no leakage.
 * **Blend:** non-negative least squares on out-of-fold predictions, weights in `outputs/blend.json`.
+* **Second stage:** a small LightGBM learns what the blend still gets wrong, from the order's features plus the blend's prediction, trained on out-of-fold predictions only. It mainly fixes long bicycle trips (bicycle error 8.36 to 8.18).
 
 ## Reproduce
 
