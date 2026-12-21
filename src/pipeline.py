@@ -32,6 +32,7 @@ MODELS = {
     "cat_v4_s1":     ("cat", 0.06, {"l2_leaf_reg": 10}, 1, 4),
     "cat_v4_s2":     ("cat", 0.06, {"l2_leaf_reg": 10}, 2, 4),
     "cat_v4_s3":     ("cat", 0.06, {"l2_leaf_reg": 10}, 3, 4),
+    "cat_v4_raw":    ("cat", 0.06, {"l2_leaf_reg": 10}, 4, 4),   # raw minutes, not log
     "lgb_v4_raw":    ("lgb", 0.03, {}, 1, 4),     # version 4 LightGBM learns raw minutes, not log
 }
 
@@ -39,6 +40,7 @@ MODELS = {
 def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None, raw=False):
     """Train on log(minutes) (raw minutes if raw); returns predictions in minutes and the iteration count."""
     cats = [c for c in CAT_COLS if c in Xa.columns]
+    f, inv = (lambda v: v.astype(float), lambda v: v) if raw else (np.log, np.exp)
     if family == "cat":
         p = dict(iterations=n or 30000, learning_rate=lr, depth=8, random_seed=seed, verbose=0, thread_count=4)
         p.update(extra)
@@ -46,14 +48,13 @@ def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None, raw=False)
             p.update(od_type="Iter", od_wait=300)
         m = cb.CatBoostRegressor(**p)
         if yb is not None:
-            m.fit(Xa, np.log(ya), cat_features=cats, eval_set=(Xb, np.log(yb)), use_best_model=True)
-            return np.exp(m.predict(Xb)), m.get_best_iteration() + 1
-        m.fit(Xa, np.log(ya), cat_features=cats)
-        return np.exp(m.predict(Xb)), n
+            m.fit(Xa, f(ya), cat_features=cats, eval_set=(Xb, f(yb)), use_best_model=True)
+            return inv(m.predict(Xb)), m.get_best_iteration() + 1
+        m.fit(Xa, f(ya), cat_features=cats)
+        return inv(m.predict(Xb)), n
     m = lgb.LGBMRegressor(n_estimators=n or 30000, learning_rate=lr, num_leaves=15, min_child_samples=20,
                           max_bin=1023, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
                           verbose=-1, random_state=seed, **extra)
-    f, inv = (lambda v: v.astype(float), lambda v: v) if raw else (np.log, np.exp)
     if yb is not None:
         m.fit(Xa, f(ya), eval_set=[(Xb, f(yb))], callbacks=[lgb.early_stopping(300, verbose=False)])
         return inv(m.predict(Xb)), m.best_iteration_
