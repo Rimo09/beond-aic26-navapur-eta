@@ -9,7 +9,8 @@
 | LightGBM after cleaning (baseline) | 6.79 | |
 | CatBoost + LightGBM blend, rule-compliant | 6.16 | 6.078 |
 | 3 CatBoost + 3-seed LightGBM blend | 6.09 | |
-| **Final: + true restaurants and rider workload** | **5.92** | |
+| + true restaurants and rider workload | 5.92 | 5.895 |
+| **Final: + similar-route history, route geometry, drop points** | **5.77** | |
 
 ## Key discoveries
 
@@ -22,12 +23,14 @@
 7. **Restaurant coordinates are jittered by about 9 m.** DBSCAN recovers 408 real restaurants (88% single-cuisine); simple rounding had split them.
 8. **Rider workload matters.** Orders the same rider took in the last 15 to 60 minutes, and the restaurant's recent queue, cut CatBoost error from 6.19 to 6.03.
 9. **Slow days.** About 20 of 120 days run 5+ minutes slower, with 24% more orders, hitting bicycles and EVs hardest. These are probably rain or event days.
+10. **Routes have memory.** How late the most similar trips in the training data ran (nearby restaurant and nearby drop point), and whether the route crosses the 3 km city core, cut CatBoost error from 6.03 to 5.95. Customer drop points cluster into about 2,300 places, used as an ID.
 
 ## Method
 
 * **Cleaning:** detect the partner, convert C to IST, normalise labels, haversine and Manhattan distance, bearing, rotated coordinates, time of day, weekday and day of season.
 * **Rule-compliant history features:** rider speed, restaurant speed and "how slow is today so far" are smoothed averages of residual minutes, using only training orders that were placed *and delivered* before the order being predicted (`src/navapur_features.py`, `past_encoding`). This follows the organisers' ruling of 21 Dec 2026 on time-dependent features.
-* **Models:** CatBoost (depth 8, rider and restaurant as categorical IDs) and LightGBM (15 leaves), both trained on log(minutes).
+* **Route features:** for each order, the mean residual minutes of its 11 and 51 nearest training trips in (restaurant, drop) coordinates. Training rows get this out-of-fold (inner 5-fold), so no row sees its own label. Geometry: trip midpoint, distance of each end and of the route from the city centre, km driven inside the 3 km core.
+* **Models:** CatBoost (depth 8, rider, restaurant and drop point as categorical IDs) on log(minutes), and LightGBM (15 leaves) on log or raw minutes.
 * **Validation:** 5-fold shuffled KFold (seed 42). Train and test cover the same dates. A shuffled-label check scores 18.51, so there is no leakage.
 * **Blend:** non-negative least squares on out-of-fold predictions, weights in `outputs/blend.json`.
 
@@ -36,7 +39,7 @@
 ```
 pip install -r requirements.txt
 # put train.csv and test.csv in data/
-python src/pipeline.py --data data --out outputs     # about 5 hours on 4 CPU cores
+python src/pipeline.py --data data --out outputs     # about 9 hours on 4 CPU cores
 ```
 This writes `outputs/submission.csv`. Use `--only cat_d8_s42` to train a single model as a quick check.
 

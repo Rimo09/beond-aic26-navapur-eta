@@ -1,6 +1,6 @@
-"""Rebuild the final submission (sub07, CV RMSE 5.93) from train.csv and test.csv.
+"""Rebuild the final submission (sub10, see README for its CV RMSE) from train.csv and test.csv.
 
-    python src/pipeline.py --data data --out outputs            # full run, about 5 hours on 4 CPU cores
+    python src/pipeline.py --data data --out outputs            # full run, about 9 hours on 4 CPU cores
     python src/pipeline.py --data data --out outputs --only cat_d8_s42   # one model
 
 Each model: 5-fold CV (KFold, shuffle, seed 42) -> out-of-fold predictions and the
@@ -14,9 +14,10 @@ import catboost as cb, lightgbm as lgb
 from scipy.optimize import nnls
 from sklearn.model_selection import KFold
 from navapur_features import (clean, fit_residual, residuals, features_cat, features_lgb,
-                              features_cat_v3, features_lgb_v3, add_true_restaurants, add_workload)
+                              features_cat_v3, features_lgb_v3, features_cat_v4, features_lgb_v4,
+                              add_true_restaurants, add_workload, add_drop_clusters)
 
-CAT_COLS = ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id"]
+CAT_COLS = ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id"]
 MODELS = {
     # name: (family, learning rate, extra params, seed, feature version)
     "cat_d8_s42":    ("cat", 0.06, {}, 42, 1),
@@ -28,11 +29,15 @@ MODELS = {
     "cat_v3_s1":     ("cat", 0.06, {"l2_leaf_reg": 10}, 1, 3),
     "cat_v3_s2":     ("cat", 0.06, {"l2_leaf_reg": 10}, 2, 3),
     "lgb_v3_s1":     ("lgb", 0.03, {}, 1, 3),
+    "cat_v4_s1":     ("cat", 0.06, {"l2_leaf_reg": 10}, 1, 4),
+    "cat_v4_s2":     ("cat", 0.06, {"l2_leaf_reg": 10}, 2, 4),
+    "lgb_v4_raw":    ("lgb", 0.03, {}, 1, 4),     # version 4 LightGBM learns raw minutes, not log
 }
 
 
-def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None):
-    """Train on log(minutes); returns predictions in minutes and the iteration count."""
+def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None, raw=False):
+    """Train on log(minutes) (raw minutes if raw); returns predictions in minutes and the iteration count."""
+    cats = [c for c in CAT_COLS if c in Xa.columns]
     if family == "cat":
         p = dict(iterations=n or 30000, learning_rate=lr, depth=8, random_seed=seed, verbose=0, thread_count=4)
         p.update(extra)
@@ -40,21 +45,24 @@ def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None):
             p.update(od_type="Iter", od_wait=300)
         m = cb.CatBoostRegressor(**p)
         if yb is not None:
-            m.fit(Xa, np.log(ya), cat_features=CAT_COLS, eval_set=(Xb, np.log(yb)), use_best_model=True)
+            m.fit(Xa, np.log(ya), cat_features=cats, eval_set=(Xb, np.log(yb)), use_best_model=True)
             return np.exp(m.predict(Xb)), m.get_best_iteration() + 1
-        m.fit(Xa, np.log(ya), cat_features=CAT_COLS)
+        m.fit(Xa, np.log(ya), cat_features=cats)
         return np.exp(m.predict(Xb)), n
     m = lgb.LGBMRegressor(n_estimators=n or 30000, learning_rate=lr, num_leaves=15, min_child_samples=20,
                           max_bin=1023, subsample=0.8, subsample_freq=1, colsample_bytree=0.8,
                           verbose=-1, random_state=seed, **extra)
+    f, inv = (lambda v: v.astype(float), lambda v: v) if raw else (np.log, np.exp)
     if yb is not None:
-        m.fit(Xa, np.log(ya), eval_set=[(Xb, np.log(yb))], callbacks=[lgb.early_stopping(300, verbose=False)])
-        return np.exp(m.predict(Xb)), m.best_iteration_
-    m.fit(Xa, np.log(ya))
-    return np.exp(m.predict(Xb)), n
+        m.fit(Xa, f(ya), eval_set=[(Xb, f(yb))], callbacks=[lgb.early_stopping(300, verbose=False)])
+        return inv(m.predict(Xb)), m.best_iteration_
+    m.fit(Xa, f(ya))
+    return inv(m.predict(Xb)), n
 
 
-def build(family, q, hist, version=1):
+def build(family, q, hist, version=1, q_is_hist=False):
+    if version == 4:
+        return (features_cat_v4 if family == "cat" else features_lgb_v4)(q, hist, q_is_hist)
     if version == 3:
         return features_cat_v3(q, hist) if family == "cat" else features_lgb_v3(q, hist)
     return features_cat(q, hist) if family == "cat" else features_lgb(q, hist)
@@ -68,20 +76,22 @@ def with_resid(rows):
 
 def run_model(name, tr, te, out):
     family, lr, extra, seed, version = MODELS[name]
+    raw = name.endswith("_raw")
     y = tr.delivery_minutes.values
     oof, its = np.zeros(len(tr)), []
     t0 = time.time()
     for f, (a, b) in enumerate(KFold(5, shuffle=True, random_state=42).split(tr)):
         hist = with_resid(tr.iloc[a])          # only fold-training orders feed the past-only features
-        Xa = build(family, tr.iloc[a], hist, version)
+        Xa = build(family, tr.iloc[a], hist, version, q_is_hist=True)
         Xb = build(family, tr.iloc[b], hist, version)
-        oof[b], it = fit_predict(family, lr, extra, seed, Xa, y[a], Xb, y[b])
+        oof[b], it = fit_predict(family, lr, extra, seed, Xa, y[a], Xb, y[b], raw=raw)
         its.append(it)
         print(f"  {name} fold {f}: rmse {np.sqrt(np.mean((oof[b]-y[b])**2)):.4f}, iters {it}", flush=True)
     cv = float(np.sqrt(np.mean((oof - y) ** 2)))
     n = int(np.mean(its) * 1.1)
     hist = with_resid(tr)
-    pt, _ = fit_predict(family, lr, extra, seed, build(family, tr, hist, version), y, build(family, te, hist, version), None, n)
+    pt, _ = fit_predict(family, lr, extra, seed, build(family, tr, hist, version, q_is_hist=True), y,
+                        build(family, te, hist, version), None, n, raw=raw)
     np.save(os.path.join(out, f"oof_{name}.npy"), oof)
     np.save(os.path.join(out, f"test_{name}.npy"), pt)
     json.dump({"cv_rmse": cv, "fold_iters": its, "final_iters": n}, open(os.path.join(out, f"{name}.json"), "w"))
@@ -117,7 +127,7 @@ if __name__ == "__main__":
     os.makedirs(a.out, exist_ok=True)
     tr = clean(pd.read_csv(os.path.join(a.data, "train.csv")))
     te = clean(pd.read_csv(os.path.join(a.data, "test.csv")))
-    allrows = add_workload(add_true_restaurants(pd.concat([tr, te], ignore_index=True)))
+    allrows = add_drop_clusters(add_workload(add_true_restaurants(pd.concat([tr, te], ignore_index=True))))
     tr, te = allrows.iloc[:len(tr)].reset_index(drop=True), allrows.iloc[len(tr):].reset_index(drop=True)
     if not a.blend_only:
         for name in (a.only or MODELS):

@@ -199,3 +199,94 @@ def features_lgb_v3(q, hist):
     for c in WORK_COLS:
         X[c] = q[c].values
     return add_past(X, q, hist, ["rider", "rclc", "date"])
+
+
+# ---------------------------------------------------------------------------
+# Version 4 features (22 Dec): route.
+#  - drop_id: customer drop points clustered the same way as restaurants.
+#  - geometry: where the trip lies relative to the city centre (16.52, 75.04).
+#  - knn10 / knn50: mean residual minutes of the most similar past training trips
+#    (nearest in restaurant + drop coordinates). For training rows these are
+#    computed out-of-fold (inner 5-fold), so a row never sees its own label.
+# ---------------------------------------------------------------------------
+COS = np.cos(np.radians(16.5))
+CENTRE = (16.52, 75.04)
+GEO_COLS = ["mid_lat", "mid_lon", "r_center", "d_center", "seg_center", "core_km"]
+
+
+def add_drop_clusters(allrows, eps=0.0003):
+    from sklearn.cluster import DBSCAN
+    P = np.c_[allrows.drop_lat.values, allrows.drop_lon.values * COS]
+    lab = DBSCAN(eps=eps, min_samples=3).fit_predict(P)
+    allrows = allrows.copy()
+    allrows["k_drop"] = lab.astype(str)
+    return allrows
+
+
+def geometry(q):
+    cy, px = CENTRE[0], CENTRE[1] * COS
+    ay, ax = q.restaurant_lat.values, q.restaurant_lon.values * COS
+    by, bx = q.drop_lat.values, q.drop_lon.values * COS
+    G = pd.DataFrame(index=q.index)
+    G["mid_lat"] = (ay + by) / 2
+    G["mid_lon"] = (ax + bx) / 2
+    G["r_center"] = np.hypot(ay - cy, ax - px) * 111
+    G["d_center"] = np.hypot(by - cy, bx - px) * 111
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy + 1e-12
+    s = np.clip(((px - ax) * dx + (cy - ay) * dy) / L2, 0, 1)
+    G["seg_center"] = np.hypot(ax + s * dx - px, ay + s * dy - cy) * 111
+    inside = sum((np.hypot(ax + u * dx - px, ay + u * dy - cy) * 111 < 3) for u in np.linspace(0, 1, 11))
+    G["core_km"] = inside / 11 * q.dist_km.values
+    return G
+
+
+def _route(rows):
+    return np.c_[rows.restaurant_lat.values, rows.restaurant_lon.values * COS,
+                 rows.drop_lat.values, rows.drop_lon.values * COS]
+
+
+def knn_route(src, q, k):
+    """Mean residual of the k+1 nearest source trips to each query trip."""
+    from sklearn.neighbors import NearestNeighbors
+    nn = NearestNeighbors(n_neighbors=k + 1).fit(_route(src))
+    _, ix = nn.kneighbors(_route(q))
+    return src.resid.values[ix].mean(axis=1)
+
+
+def add_knn(X, q, hist, q_is_hist):
+    from sklearn.model_selection import KFold
+    X = X.copy()
+    for k in (10, 50):
+        if q_is_hist:      # training rows: inner out-of-fold, residuals refit on each inner part
+            v = np.zeros(len(q))
+            for ia, ib in KFold(5, shuffle=True, random_state=1).split(q):
+                part = hist.iloc[ia].copy()
+                part["resid"] = residuals(part, fit_residual(part))
+                v[ib] = knn_route(part, q.iloc[ib], k)
+            X[f"knn{k}"] = v
+        else:
+            X[f"knn{k}"] = knn_route(hist, q, k)
+    return X
+
+
+def features_cat_v4(q, hist, q_is_hist=False):
+    X = base_features(q)
+    X["rider_id"] = q.k_rider.values
+    X["rest_id"] = q.k_rclc.values
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    X = pd.concat([X, geometry(q)], axis=1)
+    X["drop_id"] = q.k_drop.values
+    X = add_knn(add_past(X, q, hist, CAT_PAST), q, hist, q_is_hist)
+    for c in ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id"]:
+        X[c] = X[c].astype(str)
+    return X
+
+
+def features_lgb_v4(q, hist, q_is_hist=False):
+    X = base_features(q)
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    X = pd.concat([X, geometry(q)], axis=1)
+    return add_knn(add_past(X, q, hist, ["rider", "rclc", "date"]), q, hist, q_is_hist)
