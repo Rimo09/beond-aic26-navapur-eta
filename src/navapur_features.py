@@ -131,3 +131,71 @@ def features_cat(q, hist):
 
 def features_lgb(q, hist):
     return add_past(base_features(q), q, hist, LGB_PAST)
+
+
+# ---------------------------------------------------------------------------
+# Version 3 features (21 Dec): true restaurants and rider workload.
+# Both are computed on train + test inputs together. Neither uses any label.
+# Workload counts only orders placed before the order itself.
+# ---------------------------------------------------------------------------
+WORK_COLS = ["rid_gap", "rid_gap2", "rid_n15", "rid_n30", "rid_n60", "rst_n15", "rst_n30", "rst_n60"]
+
+
+def add_true_restaurants(allrows, eps=0.0003):
+    """Restaurant coordinates are jittered by about 9 m around each real restaurant.
+    DBSCAN recovers about 408 restaurants; the id is cluster + cuisine."""
+    from sklearn.cluster import DBSCAN
+    P = np.c_[allrows.restaurant_lat.values, allrows.restaurant_lon.values * np.cos(np.radians(16.5))]
+    lab = DBSCAN(eps=eps, min_samples=3).fit_predict(P)
+    allrows = allrows.copy()
+    allrows["k_rclc"] = pd.Series(lab, index=allrows.index).astype(str) + "_" + allrows.cuisine
+    return allrows
+
+
+def _prev_counts(key, tmin, prefix, windows, gaps):
+    d = pd.DataFrame({"k": key, "t": tmin, "i": np.arange(len(tmin))}).sort_values(["k", "t"], kind="mergesort")
+    g = d.groupby("k").t
+    out = pd.DataFrame(index=d.i.values)
+    if gaps:
+        out[prefix + "_gap"] = (d.t - g.shift(1)).values
+        out[prefix + "_gap2"] = (d.t - g.shift(2)).values
+    for w in windows:
+        cnt = np.zeros(len(d))
+        for _, idx in d.groupby("k").indices.items():
+            ts = d.t.values[idx]
+            cnt[idx] = np.arange(len(ts)) - np.searchsorted(ts, ts - w, side="left")
+        out[f"{prefix}_n{w}"] = cnt
+    return out.sort_index()
+
+
+def add_workload(allrows):
+    """Rider workload (gap to the same rider's previous orders, orders in the last 15/30/60 min)
+    and restaurant queue (orders at the same restaurant location in the last 15/30/60 min)."""
+    t = allrows.tmin.values
+    r = _prev_counts(allrows.k_rider.values, t, "rid", (15, 30, 60), True)
+    s = _prev_counts(allrows.k_rest3.values, t, "rst", (15, 30, 60), False)
+    allrows = allrows.copy()
+    for c in r.columns:
+        allrows[c] = r[c].values
+    for c in s.columns:
+        allrows[c] = s[c].values
+    return allrows
+
+
+def features_cat_v3(q, hist):
+    X = base_features(q)
+    X["rider_id"] = q.k_rider.values
+    X["rest_id"] = q.k_rclc.values
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    X = add_past(X, q, hist, CAT_PAST)
+    for c in ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id"]:
+        X[c] = X[c].astype(str)
+    return X
+
+
+def features_lgb_v3(q, hist):
+    X = base_features(q)
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    return add_past(X, q, hist, ["rider", "rclc", "date"])

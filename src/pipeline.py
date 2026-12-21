@@ -1,6 +1,6 @@
-"""Rebuild the final submission (sub06, CV RMSE 6.09) from train.csv and test.csv.
+"""Rebuild the final submission (sub07, CV RMSE 5.93) from train.csv and test.csv.
 
-    python src/pipeline.py --data data --out outputs            # full run, about 3 hours on 4 CPU cores
+    python src/pipeline.py --data data --out outputs            # full run, about 5 hours on 4 CPU cores
     python src/pipeline.py --data data --out outputs --only cat_d8_s42   # one model
 
 Each model: 5-fold CV (KFold, shuffle, seed 42) -> out-of-fold predictions and the
@@ -13,17 +13,21 @@ import numpy as np, pandas as pd
 import catboost as cb, lightgbm as lgb
 from scipy.optimize import nnls
 from sklearn.model_selection import KFold
-from navapur_features import clean, fit_residual, residuals, features_cat, features_lgb
+from navapur_features import (clean, fit_residual, residuals, features_cat, features_lgb,
+                              features_cat_v3, features_lgb_v3, add_true_restaurants, add_workload)
 
 CAT_COLS = ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id"]
 MODELS = {
-    # name: (family, learning rate, extra params, seed)
-    "cat_d8_s42":    ("cat", 0.06, {}, 42),
-    "cat_d8_l2_s1":  ("cat", 0.06, {"l2_leaf_reg": 10}, 1),
-    "cat_d8_l2_s2":  ("cat", 0.06, {"l2_leaf_reg": 10}, 2),
-    "lgb_l15_s1":    ("lgb", 0.03, {}, 1),
-    "lgb_l15_s2":    ("lgb", 0.03, {}, 2),
-    "lgb_l15_s3":    ("lgb", 0.03, {}, 3),
+    # name: (family, learning rate, extra params, seed, feature version)
+    "cat_d8_s42":    ("cat", 0.06, {}, 42, 1),
+    "cat_d8_l2_s1":  ("cat", 0.06, {"l2_leaf_reg": 10}, 1, 1),
+    "cat_d8_l2_s2":  ("cat", 0.06, {"l2_leaf_reg": 10}, 2, 1),
+    "lgb_l15_s1":    ("lgb", 0.03, {}, 1, 1),
+    "lgb_l15_s2":    ("lgb", 0.03, {}, 2, 1),
+    "lgb_l15_s3":    ("lgb", 0.03, {}, 3, 1),
+    "cat_v3_s1":     ("cat", 0.06, {"l2_leaf_reg": 10}, 1, 3),
+    "cat_v3_s2":     ("cat", 0.06, {"l2_leaf_reg": 10}, 2, 3),
+    "lgb_v3_s1":     ("lgb", 0.03, {}, 1, 3),
 }
 
 
@@ -50,7 +54,9 @@ def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None):
     return np.exp(m.predict(Xb)), n
 
 
-def build(family, q, hist):
+def build(family, q, hist, version=1):
+    if version == 3:
+        return features_cat_v3(q, hist) if family == "cat" else features_lgb_v3(q, hist)
     return features_cat(q, hist) if family == "cat" else features_lgb(q, hist)
 
 
@@ -61,21 +67,21 @@ def with_resid(rows):
 
 
 def run_model(name, tr, te, out):
-    family, lr, extra, seed = MODELS[name]
+    family, lr, extra, seed, version = MODELS[name]
     y = tr.delivery_minutes.values
     oof, its = np.zeros(len(tr)), []
     t0 = time.time()
     for f, (a, b) in enumerate(KFold(5, shuffle=True, random_state=42).split(tr)):
         hist = with_resid(tr.iloc[a])          # only fold-training orders feed the past-only features
-        Xa = build(family, tr.iloc[a], hist)
-        Xb = build(family, tr.iloc[b], hist)
+        Xa = build(family, tr.iloc[a], hist, version)
+        Xb = build(family, tr.iloc[b], hist, version)
         oof[b], it = fit_predict(family, lr, extra, seed, Xa, y[a], Xb, y[b])
         its.append(it)
         print(f"  {name} fold {f}: rmse {np.sqrt(np.mean((oof[b]-y[b])**2)):.4f}, iters {it}", flush=True)
     cv = float(np.sqrt(np.mean((oof - y) ** 2)))
     n = int(np.mean(its) * 1.1)
     hist = with_resid(tr)
-    pt, _ = fit_predict(family, lr, extra, seed, build(family, tr, hist), y, build(family, te, hist), None, n)
+    pt, _ = fit_predict(family, lr, extra, seed, build(family, tr, hist, version), y, build(family, te, hist, version), None, n)
     np.save(os.path.join(out, f"oof_{name}.npy"), oof)
     np.save(os.path.join(out, f"test_{name}.npy"), pt)
     json.dump({"cv_rmse": cv, "fold_iters": its, "final_iters": n}, open(os.path.join(out, f"{name}.json"), "w"))
@@ -85,8 +91,8 @@ def run_model(name, tr, te, out):
 def blend(tr, te, out):
     y = tr.delivery_minutes.values
     ld = lambda p, n: np.load(os.path.join(out, f"{p}_{n}.npy"))
-    lgbs = [n for n in MODELS if n.startswith("lgb")]
-    cols = {n: (ld("oof", n), ld("test", n)) for n in MODELS if n.startswith("cat")}
+    lgbs = [n for n in MODELS if n.startswith("lgb_l15")]
+    cols = {n: (ld("oof", n), ld("test", n)) for n in MODELS if not n.startswith("lgb_l15")}
     cols["lgb_l15_avg"] = (np.mean([ld("oof", n) for n in lgbs], 0), np.mean([ld("test", n) for n in lgbs], 0))
     names = list(cols)
     O = np.column_stack([cols[n][0] for n in names])
@@ -111,6 +117,8 @@ if __name__ == "__main__":
     os.makedirs(a.out, exist_ok=True)
     tr = clean(pd.read_csv(os.path.join(a.data, "train.csv")))
     te = clean(pd.read_csv(os.path.join(a.data, "test.csv")))
+    allrows = add_workload(add_true_restaurants(pd.concat([tr, te], ignore_index=True)))
+    tr, te = allrows.iloc[:len(tr)].reset_index(drop=True), allrows.iloc[len(tr):].reset_index(drop=True)
     if not a.blend_only:
         for name in (a.only or MODELS):
             run_model(name, tr, te, a.out)
