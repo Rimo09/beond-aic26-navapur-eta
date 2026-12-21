@@ -290,3 +290,49 @@ def features_lgb_v4(q, hist, q_is_hist=False):
         X[c] = q[c].values
     X = pd.concat([X, geometry(q)], axis=1)
     return add_knn(add_past(X, q, hist, ["rider", "rclc", "date"]), q, hist, q_is_hist)
+
+
+# ---------------------------------------------------------------------------
+# Version 5 (22 Dec): real riders.
+# A rider's rating jitters by about +-0.06 from order to order (partner C shows it at
+# 2 decimals), so partner + vehicle + age + exact rating splits one rider into several IDs.
+# Within partner + vehicle + age, ratings closer than the partner's rounding step belong
+# to the same rider. This finds about 98 riders instead of 300. Inputs only, no labels.
+# ---------------------------------------------------------------------------
+RATING_GAP = {"A": 0.15, "B": 0.6, "C": 0.045}
+
+
+def add_real_riders(allrows):
+    out = pd.Series(index=allrows.index, dtype=object)
+    age = allrows.rider_age.fillna(-1)
+    for (p, v, a), g in allrows.groupby([allrows.partner, allrows.veh, age]):
+        u = np.sort(g.rider_rating.unique())
+        cl = np.r_[0, np.cumsum(np.diff(u) > RATING_GAP[p])]
+        m = dict(zip(u, cl))
+        out[g.index] = p + "_" + v + "_" + str(a) + "_" + g.rider_rating.map(m).astype(str)
+    allrows = allrows.copy()
+    allrows["k_rider2"] = out.values
+    return allrows
+
+
+def features_cat_v5(q, hist, q_is_hist=False):
+    X = base_features(q)
+    X["rider_id"] = q.k_rider.values
+    X["rest_id"] = q.k_rclc.values
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    X = pd.concat([X, geometry(q)], axis=1)
+    X["drop_id"] = q.k_drop.values
+    X["rider2_id"] = q.k_rider2.values
+    X = add_knn(add_past(X, q, hist, CAT_PAST + ["rider2"]), q, hist, q_is_hist)
+    for c in ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id", "rider2_id"]:
+        X[c] = X[c].astype(str)
+    return X
+
+
+def features_lgb_v5(q, hist, q_is_hist=False):
+    X = base_features(q)
+    for c in WORK_COLS:
+        X[c] = q[c].values
+    X = pd.concat([X, geometry(q)], axis=1)
+    return add_knn(add_past(X, q, hist, ["rider", "rclc", "date", "rider2"]), q, hist, q_is_hist)

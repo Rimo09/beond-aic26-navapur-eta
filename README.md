@@ -12,7 +12,8 @@
 | + true restaurants and rider workload | 5.92 | 5.895 |
 | + similar-route history, route geometry, drop points | 5.76 | |
 | + second-stage correction model | 5.73 | |
-| **Final: + CatBoost on raw minutes (2 seeds)** | **5.71** | |
+| + CatBoost on raw minutes (2 seeds) | 5.71 | |
+| **Final: + real riders (98, not 300)** | **5.69** | |
 
 ## Key discoveries
 
@@ -26,6 +27,7 @@
 8. **Rider workload matters.** Orders the same rider took in the last 15 to 60 minutes, and the restaurant's recent queue, cut CatBoost error from 6.19 to 6.03.
 9. **Slow days.** About 20 of 120 days run 5+ minutes slower, with 24% more orders, hitting bicycles and EVs hardest. These are probably rain or event days.
 10. **Routes have memory.** How late the most similar trips in the training data ran (nearby restaurant and nearby drop point), and whether the route crosses the 3 km city core, cut CatBoost error from 6.03 to 5.95. Customer drop points cluster into about 2,300 places, used as an ID.
+11. **A rider's rating jitters from order to order** (about ±0.06; partner C shows it at 2 decimals). So partner + vehicle + age + exact rating split each real rider into several IDs. Grouping close ratings within partner, vehicle and age finds 98 real riders. Their history cut CatBoost error from 5.95 to 5.91.
 
 ## Method
 

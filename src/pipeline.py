@@ -14,10 +14,10 @@ import catboost as cb, lightgbm as lgb
 from scipy.optimize import nnls
 from sklearn.model_selection import KFold
 from navapur_features import (clean, base_features, geometry, WORK_COLS, fit_residual, residuals, features_cat, features_lgb,
-                              features_cat_v3, features_lgb_v3, features_cat_v4, features_lgb_v4,
+                              features_cat_v3, features_lgb_v3, features_cat_v4, features_lgb_v4, features_cat_v5, features_lgb_v5, add_real_riders,
                               add_true_restaurants, add_workload, add_drop_clusters)
 
-CAT_COLS = ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id"]
+CAT_COLS = ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id", "rider2_id"]
 MODELS = {
     # name: (family, learning rate, extra params, seed, feature version)
     "cat_d8_s42":    ("cat", 0.06, {}, 42, 1),
@@ -35,6 +35,9 @@ MODELS = {
     "cat_v4_raw":    ("cat", 0.06, {"l2_leaf_reg": 10}, 4, 4),   # raw minutes, not log
     "cat_v4_s5_raw": ("cat", 0.06, {"l2_leaf_reg": 10}, 5, 4),
     "lgb_v4_raw":    ("lgb", 0.03, {}, 1, 4),     # version 4 LightGBM learns raw minutes, not log
+    "cat_v5_s1":     ("cat", 0.06, {"l2_leaf_reg": 10}, 1, 5),
+    "cat_v5_s6_raw": ("cat", 0.06, {"l2_leaf_reg": 10}, 6, 5),
+    "lgb_v5_raw":    ("lgb", 0.03, {}, 1, 5),
 }
 
 
@@ -64,6 +67,8 @@ def fit_predict(family, lr, extra, seed, Xa, ya, Xb, yb=None, n=None, raw=False)
 
 
 def build(family, q, hist, version=1, q_is_hist=False):
+    if version == 5:
+        return (features_cat_v5 if family == "cat" else features_lgb_v5)(q, hist, q_is_hist)
     if version == 4:
         return (features_cat_v4 if family == "cat" else features_lgb_v4)(q, hist, q_is_hist)
     if version == 3:
@@ -159,7 +164,7 @@ if __name__ == "__main__":
     os.makedirs(a.out, exist_ok=True)
     tr = clean(pd.read_csv(os.path.join(a.data, "train.csv")))
     te = clean(pd.read_csv(os.path.join(a.data, "test.csv")))
-    allrows = add_drop_clusters(add_workload(add_true_restaurants(pd.concat([tr, te], ignore_index=True))))
+    allrows = add_real_riders(add_drop_clusters(add_workload(add_true_restaurants(pd.concat([tr, te], ignore_index=True)))))
     tr, te = allrows.iloc[:len(tr)].reset_index(drop=True), allrows.iloc[len(tr):].reset_index(drop=True)
     if not a.blend_only:
         for name in (a.only or MODELS):
