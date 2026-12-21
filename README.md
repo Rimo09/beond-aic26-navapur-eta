@@ -10,7 +10,7 @@
 | CatBoost + LightGBM blend, rule-compliant | 6.16 | 6.078 |
 | 3 CatBoost + 3-seed LightGBM blend | 6.09 | |
 | + true restaurants and rider workload | 5.92 | 5.895 |
-| **Final: + similar-route history, route geometry, drop points** | **5.77** | |
+| **Final: + similar-route history, route geometry, drop points** | **5.76** | |
 
 ## Key discoveries
 
