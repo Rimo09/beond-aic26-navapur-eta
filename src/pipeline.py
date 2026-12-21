@@ -33,6 +33,7 @@ MODELS = {
     "cat_v4_s2":     ("cat", 0.06, {"l2_leaf_reg": 10}, 2, 4),
     "cat_v4_s3":     ("cat", 0.06, {"l2_leaf_reg": 10}, 3, 4),
     "cat_v4_raw":    ("cat", 0.06, {"l2_leaf_reg": 10}, 4, 4),   # raw minutes, not log
+    "cat_v4_s5_raw": ("cat", 0.06, {"l2_leaf_reg": 10}, 5, 4),
     "lgb_v4_raw":    ("lgb", 0.03, {}, 1, 4),     # version 4 LightGBM learns raw minutes, not log
 }
 

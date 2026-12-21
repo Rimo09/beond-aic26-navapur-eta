@@ -12,7 +12,7 @@
 | + true restaurants and rider workload | 5.92 | 5.895 |
 | + similar-route history, route geometry, drop points | 5.76 | |
 | + second-stage correction model | 5.73 | |
-| **Final: + CatBoost on raw minutes** | **5.72** | |
+| **Final: + CatBoost on raw minutes (2 seeds)** | **5.71** | |
 
 ## Key discoveries
 
