@@ -230,7 +230,7 @@ def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shu
     out = np.asarray(first).astype(object).copy()
     with get_context("spawn").Pool(workers, _init, (G,)) as pool:
         best = {}
-        for k, s, b in pool.imap_unordered(_one, jobs):
+        for k, s, b in pool.imap(_one, jobs):          # in order: with near ties, the first to finish must not decide
             if verbose and k in ("B_scooter_-1", "B_motorcycle_-1"):
                 print("  ", k, "K", len(b[4]), "score", round(s), "sizes", np.bincount(b[1]).tolist(), "speeds", np.exp(b[4][:, 0]).round(2).tolist(), "erratic", b[5].astype(int).tolist(), flush=True)
             if k not in best or (s, -len(b[4])) > (best[k][0], -len(best[k][1][4])):
@@ -246,8 +246,11 @@ def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shu
             if verbose:
                 print("  shuffle", turn, {k: round(best[k][0]) for k in hard}, flush=True)
         fin = [(k, rows[k], best[k][1], q) for k in groups for q in range(-1, 5)]
-        for k, i, block, path in pool.imap_unordered(_final, fin):
+        for k, i, block, path in pool.imap(_final, fin):
             known = np.isfinite(minutes[i])
             m = (~known) if block < 0 else (known & (i % 5 == block))
             out[i[m]] = [f"{k}_{x}" for x in path[m]]
+    for k in groups:                # number each group's riders by first appearance, so equal splits get equal names
+        i = rows[k]
+        out[i] = [f"{k}_{x}" for x in pd.factorize(out[i])[0]]
     return out.astype(str)
