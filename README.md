@@ -10,38 +10,39 @@
 | CatBoost + LightGBM blend, past-only features | 6.16 | 6.078 |
 | + true restaurants and rider workload | 5.92 | 5.895 |
 | 21-model blend with similar trips and recovered riders | 5.68 | |
-| City equation alone (fits in seconds) | 5.20 | |
-| **Final: city equation + tree models** | **4.86** | |
+| First city equation + tree models | 4.86 | 4.87 |
+| City equation of today, alone | @EQ@ | |
+| **Final: city equation + tree models** | **@CV@** | |
 
 ## The idea: rebuild the city, then predict
 
 Instead of adding more models, we asked how a delivery time is made in Navapur. We fitted a plain equation, mapped where it was wrong, named the cause, added it, and repeated. Each hidden rule below came out of that loop, using only the training data.
 
-    minutes = ride(path, rider, vehicle, hour) x slow-day factor
-            + reaching the restaurant from the rider's last drop
-            + kitchen(restaurant, extra items, dinner rush, festival evening)
-            + handover(partner, building)
+    minutes = ride(path, rider, vehicle, time of day, shift) x slow-day factor
+            + the longer of: kitchen(restaurant, items, rush hour), rider reaching the restaurant
+            + handover(partner, building, market area, payment, festival)
 
 ## Key discoveries
 
-1. **A river with three bridges.** Trips that cross one winding line run far too late, except near three points. Riders detour to a bridge, so the straight-line distance is wrong. This was the largest single gain (quick CatBoost check, one fold: 5.92 to 5.38).
-2. **Slow buildings.** About 1 in 6 busy drop points adds a flat 6 to 7 minutes, whatever the vehicle, distance or partner.
-3. **Slow days are on or off.** On 19 of 120 days every ride takes about 1.5 times longer, all day.
-4. **Festival evenings.** On 6 days, 5 to 10 pm brings about 2.5 times the usual orders, and slow kitchens suffer most.
-5. **Kitchens differ in three ways:** base time, extra time per item, and whether they slow down in the 6 to 10 pm rush.
-6. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against 7.5 km for a random order), and each rider's rating drifts in a 63-day wave. A beam search on both separates 133 riders with 100+ orders.
-7. **Each rider has fast and slow hours,** up to about 15% apart.
-8. **Eight erratic riders.** On about 30% of their orders the ride is about 5 times slower. Nothing in the data predicts which (AUC 0.53), so this sets a floor for everyone. For them we predict the average.
-9. **Three partner systems were merged,** visible in the `order_time` format. Partner C logs UTC (+5:30 fixes it) and its deliveries take about 10 minutes longer at every distance.
-10. **Restaurant coordinates are jittered by about 9 m.** Clustering recovers 408 real restaurants. Twelve vehicle and eleven payment spellings collapse to four each.
+1. **A river with three bridges.** Trips that cross one winding line run far too late, except near three points. Riders detour to a bridge, so the straight-line distance is wrong. This was the largest single gain.
+2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against 7.5 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search on these separates 144 riders.
+3. **Riders work six-hour shifts,** starting at 7, 9, 11, 16, 18 or 22. Inside the shift they ride about 15% faster, and the first order of a shift takes 2 to 3 minutes longer.
+4. **The kitchen cooks while the rider travels.** The wait is the longer of the two, not their sum. Kitchens slow down from 12:00 to 14:30 and from 19:00 to 22:00, and every extra item adds about 6.5% to the kitchen's time.
+5. **Three evening markets,** about 1 km in radius. From 18:00 to 21:30 on weekdays and 17:00 to 22:00 on weekends, a pickup inside takes 7 to 9 minutes longer and a drop 5 to 6.
+6. **Slow buildings.** About one in five drop points with 40 or more orders adds about 8 minutes. The others add nothing.
+7. **Slow days are on or off.** On 19 of 120 days every ride takes about 1.5 times longer, all day.
+8. **Festival evenings.** On 6 days, 5 to 10 pm brings about 2.5 times the usual orders and every delivery is later.
+9. **Nine erratic riders.** On about a third of their orders the ride is about 5 times slower. We found nothing that predicts which, so this sets a floor. For them we predict the average.
+10. **Three partner systems were merged,** visible in the `order_time` format. Partner C logs UTC (+5:30 fixes it) and its deliveries take about 10 minutes longer at every distance.
+11. **Restaurant coordinates are jittered by about 9 m.** Clustering recovers 408 real restaurants. Twelve vehicle and eleven payment spellings collapse to four each.
 
 ## What each feature is allowed to see
 
 This follows the organisers' ruling of 22 December 2026.
 
 * **Static characteristics** (river, buildings, kitchens, rider habits, similar trips) are learned from the whole training set. Training rows always get them out-of-fold, so no order sees its own delivery time.
-* **Grouping** orders into restaurants, buildings and riders uses input columns only, never delivery times.
-* **Time-dependent states** look back only. Whether today is slow is inferred from orders already *delivered* when the order is placed (right for 99.7% of orders). A festival evening is inferred from orders already *placed*. Rider position and workload use earlier orders only. Raw date columns are not given to the final models.
+* **Grouping** orders into restaurants and buildings uses input columns only. The rider split starts from input columns and is then sharpened with the delivery times of *training* orders, because each rider's speed is a lasting trait. In cross-validation this is redone in every fold without the held-out orders.
+* **Time-dependent states** look back only. Whether today is slow is inferred from orders already *delivered* when the order is placed. A festival is inferred from orders already *placed* and *delivered*. Rider position and workload use earlier orders only. Raw date columns are not given to the final models.
 * Test delivery times are never available or used, and there is no external data and no hand labelling.
 
 ## Files
@@ -51,7 +52,8 @@ This follows the organisers' ruling of 22 December 2026.
 | `src/train_city.py` | Rebuilds the final submission |
 | `src/city_equation.py` | The equation, the river search, slow-day and festival inference |
 | `src/river_map_reference.json` | The river and bridges our final run found, to compare with your own `outputs/river_map.json` |
-| `src/rider_tracker.py` | Recovers riders from movement and ratings |
+| `src/rider_tracker.py` | First rider split, from movement and ratings |
+| `src/rider_speed.py` | Sharpens the rider split with each rider's speed and shift |
 | `src/navapur_features.py` | Cleaning, restaurants, drop points, workload, past-only and static features |
 | `src/pipeline.py` | The earlier 21-model blend, kept for the record |
 
@@ -60,9 +62,9 @@ This follows the organisers' ruling of 22 December 2026.
 ```
 pip install -r requirements.txt
 # put train.csv and test.csv in data/
-python src/train_city.py --data data --out outputs     # about 1 hour on 4 CPU cores
+python src/train_city.py --data data --out outputs     # about 2 hours on 4 CPU cores
 ```
 
-This writes `outputs/submission.csv`. Seeds are fixed. Validation is 5-fold shuffled KFold (seed 42); train and test cover the same dates. The river map is learned once from all training orders (about 30 numbers from 77,382 orders). Learning it without the held-out fold gives nearly the same map, and scored 5.18 on that fold.
+This writes `outputs/submission.csv`. Seeds are fixed. Validation is 5-fold shuffled KFold (seed 42); train and test cover the same dates. The river map is learned once from all training orders (about 30 numbers from 77,382 orders). With an earlier version of the equation, learning it without the held-out fold gave nearly the same map and score.
 
 `notebooks/navapur_eta.ipynb` walks through the earlier discoveries with charts. `offline/` contains a small tool that predicts one order typed in by hand, or a CSV, with no internet.

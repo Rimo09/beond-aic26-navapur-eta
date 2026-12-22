@@ -23,6 +23,7 @@ from sklearn.model_selection import KFold
 from navapur_features import (clean, add_real_riders, add_drop_clusters, add_workload, add_true_restaurants,
                               add_tracked_riders, features_v7, fit_residual, residuals)
 from city_equation import City, find_river
+from rider_speed import recover_with_speed
 
 MODELS = {              # name: (family, target, seed)
     "cat_res_s1": ("cat", "res", 1),        # minutes missed by the equation
@@ -46,6 +47,19 @@ def load(data, out):
     return add_tracked_riders(d, np.load(f, allow_pickle=True)).reset_index(drop=True), len(tr)
 
 
+def split_riders(d, m, a, y, f):
+    """Sharpen the rider split with the delivery times of training rows a (never those of the other rows)."""
+    if not os.path.exists(f):
+        minutes = np.full(len(d), np.nan)
+        minutes[a] = y[a]
+        for starts, shuffles in ((1, 0), (2, 6)):          # a quick round, then a careful one with the better equation
+            ride, base = City(d, m).fit(a, y[a]).average_rider()
+            tid = recover_with_speed(d, d.k_tid.values.astype(str), minutes, base, ride, starts=starts, shuffles=shuffles, verbose=False)
+            d = add_tracked_riders(d, tid)
+        np.save(f, tid)
+    return add_tracked_riders(d, np.load(f))
+
+
 def equation(d, m, a, y, rows):
     return City(d, m).fit(a, y).predict().iloc[rows].reset_index(drop=True)
 
@@ -55,6 +69,7 @@ def fold_data(d, m, a, q, y, f):
     if os.path.exists(f):
         return pd.read_pickle(f)
     inner = list(KFold(5, shuffle=True, random_state=3).split(a))
+    d = split_riders(d, m, a, y, f.replace(".pkl", "_riders.npy"))
     r = Parallel(4)([delayed(equation)(d, m, a[u], y[a[u]], a[v]) for u, v in inner] + [delayed(equation)(d, m, a, y[a], q)])
     Ea = pd.concat([e.set_index(v) for e, (_, v) in zip(r[:5], inner)]).sort_index()
     hist = d.iloc[a].copy()
