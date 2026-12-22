@@ -336,3 +336,74 @@ def features_lgb_v5(q, hist, q_is_hist=False):
         X[c] = q[c].values
     X = pd.concat([X, geometry(q)], axis=1)
     return add_knn(add_past(X, q, hist, ["rider", "rclc", "date", "rider2"]), q, hist, q_is_hist)
+
+
+# ---------------------------------------------------------------------------
+# Version 6 (22 Dec): riders recovered by movement (rider_tracker.py).
+# k_tid is assigned from earlier orders only. Workload and position features look back only.
+# "Similar trips" (knn10 / knn50) averages delays of all training trips on a route, including later
+# ones, so every model also exists without it (version 6n).
+# ---------------------------------------------------------------------------
+POS_COLS = ["hop1", "p2r1", "d2d1", "hop2", "p2r2", "d2d2", "hop_total"]
+
+
+def add_tracked_riders(allrows, tid):
+    allrows = allrows.copy()
+    allrows["k_tid"] = tid
+    t = allrows.tmin.values
+    w = _prev_counts(tid, t, "rid", (15, 30, 60), True)
+    for c in w.columns:
+        allrows["t_" + c] = w[c].values
+    A = np.c_[allrows.restaurant_lat * 111, allrows.restaurant_lon * 106.4]
+    B = np.c_[allrows.drop_lat * 111, allrows.drop_lon * 106.4]
+    d = pd.DataFrame({"k": tid, "t": t, "i": np.arange(len(t))}).sort_values(["k", "t"], kind="mergesort")
+    g = d.groupby("k").i
+    for L in (1, 2):
+        d["p"] = g.shift(L)
+        p = d.set_index("i").sort_index().p.values
+        ok = ~np.isnan(p)
+        p = np.where(ok, p, 0).astype(int)
+        for name, v in (("hop", A - B[p]), ("p2r", A - A[p]), ("d2d", B - B[p])):
+            allrows[f"{name}{L}"] = np.where(ok, np.hypot(*v.T), np.nan)
+        allrows[f"ago{L}"] = np.where(ok, t - t[p], np.nan)
+        allrows[f"pdist{L}"] = np.where(ok, allrows.dist_km.values[p], np.nan)
+    allrows["hop_total"] = allrows.hop1 + allrows.dist_km
+    return allrows
+
+
+def add_busy(X, q, hist):
+    """Rough minutes the rider still needs for the previous two orders (partner x vehicle line on distance)."""
+    pv, hpv = (q.partner + q.veh).values, (hist.partner + hist.veh).values
+    active = np.zeros(len(q))
+    for L in (1, 2):
+        left = np.full(len(q), -999.0)
+        for g in np.unique(pv):
+            h = hpv == g
+            line = np.polyfit(hist.dist_km.values[h], hist.delivery_minutes.values[h], 1)
+            m = (pv == g) & q[f"ago{L}"].notna().values
+            left[m] = np.polyval(line, q[f"pdist{L}"].values[m]) - q[f"ago{L}"].values[m]
+        X[f"left{L}"] = left
+        active += left > 0
+    X["n_active"] = active
+    return X
+
+
+def features_v6(q, hist, q_is_hist=False, similar_trips=True, ids=True):
+    X = base_features(q)
+    if ids:
+        X["rider_id"], X["rest_id"] = q.k_tid.values, q.k_rclc.values
+    for c in WORK_COLS:
+        X[c] = q["t_" + c if c.startswith("rid") else c].values
+    X = pd.concat([X, geometry(q)], axis=1)
+    if ids:
+        X["drop_id"] = q.k_drop.values
+    for c in POS_COLS:
+        X[c] = q[c].values
+    X = add_past(X, q, hist, ["tid", "date", "rclc"])
+    if similar_trips:
+        X = add_knn(X, q, hist, q_is_hist)
+    X = add_busy(X, q, hist)
+    if ids:
+        for c in ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id"]:
+            X[c] = X[c].astype(str)
+    return X
