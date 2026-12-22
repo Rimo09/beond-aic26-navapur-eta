@@ -14,6 +14,7 @@
 | Riders from input columns only (`--riders inputs`), one split | 4.55 | |
 | **Same, averaged over ten plausible splits** | **4.50** | |
 | Riders sharpened with training delivery times, one split | 4.46 | |
+| Same, averaged over ten plausible splits | 4.42 | |
 
 ## The idea: rebuild the city, then predict
 
