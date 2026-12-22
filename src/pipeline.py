@@ -106,11 +106,12 @@ def run_model(name, tr, te, out):
     print(f"{name}: CV RMSE {cv:.4f}, final iters {n}, {time.time()-t0:.0f}s", flush=True)
 
 
-def stack_features(q, pred):
+def stack_features(q, pred, riders):
     X = pd.concat([base_features(q), geometry(q)], axis=1)
     for c in WORK_COLS:
         X[c] = q[c].values
     X["pred"] = pred
+    X["rider2"] = pd.Categorical(q.k_rider2.values, categories=riders)   # erratic riders get their own correction
     return X
 
 
@@ -120,9 +121,10 @@ def stack(tr, te, oof_pred, test_pred):
     out-of-fold blend predictions, so it never sees a prediction made with its own label."""
     y = tr.delivery_minutes.values
     e = y - oof_pred
-    Xa, Xt = stack_features(tr, oof_pred), stack_features(te, test_pred)
+    riders = sorted(set(tr.k_rider2) | set(te.k_rider2))
+    Xa, Xt = stack_features(tr, oof_pred, riders), stack_features(te, test_pred, riders)
     corr, its = np.zeros(len(y)), []
-    prm = dict(learning_rate=0.03, num_leaves=31, min_child_samples=100, subsample=0.8, subsample_freq=1,
+    prm = dict(learning_rate=0.03, num_leaves=15, min_child_samples=200, cat_smooth=50, subsample=0.8, subsample_freq=1,
                colsample_bytree=0.8, verbose=-1, random_state=0)
     for a, b in KFold(5, shuffle=True, random_state=7).split(Xa):
         m = lgb.LGBMRegressor(n_estimators=5000, **prm)

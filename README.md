@@ -13,7 +13,8 @@
 | + similar-route history, route geometry, drop points | 5.76 | |
 | + second-stage correction model | 5.73 | |
 | + CatBoost on raw minutes (2 seeds) | 5.71 | |
-| **Final: + real riders (98, not 300)** | **5.69** | |
+| + real riders (98, not 300) | 5.69 | |
+| **Final: + per-rider correction in the second stage** | **5.68** | |
 
 ## Key discoveries
 
