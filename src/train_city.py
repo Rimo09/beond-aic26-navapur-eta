@@ -13,6 +13,8 @@ Steps are cached in --out, so an interrupted run continues where it stopped. The
 too; delete river_map.json and tid.npy to derive them again.
 """
 import argparse, json, os, time
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ[_v] = "1"        # before numpy loads: several threads add numbers in varying order, which changes the last digits
 import numpy as np, pandas as pd
 import catboost as cb, lightgbm as lgb
 from joblib import Parallel, delayed
