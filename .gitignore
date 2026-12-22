@@ -3,3 +3,4 @@ outputs/
 offline/models/
 __pycache__/
 *.npy
+catboost_info/

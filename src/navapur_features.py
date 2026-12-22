@@ -340,9 +340,7 @@ def features_lgb_v5(q, hist, q_is_hist=False):
 
 # ---------------------------------------------------------------------------
 # Version 6 (22 Dec): riders recovered by movement (rider_tracker.py).
-# k_tid is assigned from earlier orders only. Workload and position features look back only.
-# "Similar trips" (knn10 / knn50) averages delays of all training trips on a route, including later
-# ones, so every model also exists without it (version 6n).
+# k_tid groups orders using input columns only. Workload and position features look back only.
 # ---------------------------------------------------------------------------
 POS_COLS = ["hop1", "p2r1", "d2d1", "hop2", "p2r2", "d2d2", "hop_total"]
 
@@ -406,4 +404,48 @@ def features_v6(q, hist, q_is_hist=False, similar_trips=True, ids=True):
     if ids:
         for c in ["partner", "pay", "veh", "cuisine", "rider_id", "rest_id", "drop_id"]:
             X[c] = X[c].astype(str)
+    return X
+
+
+# ---------------------------------------------------------------------------
+# Version 7 (22 Dec): version 6 plus static averages over the whole training period (allowed by the
+# organisers' ruling of 22 Dec: "you may use the entire training dataset ... to learn general
+# characteristics"). Target: log(minutes / rough duration). Training rows get them out-of-fold.
+# ---------------------------------------------------------------------------
+STATIC_COLS = ["st_tid", "st_sd", "st_tid_hr", "st_rest", "st_rest_hr"]
+
+
+def _static_keys(d):
+    h3 = (d.t.dt.hour // 3).astype(str)
+    return {"tid": d.k_tid.astype(str), "tid_hr": d.k_tid.astype(str) + "|" + h3,
+            "rest": d.k_rclc.astype(str), "rest_hr": d.k_rclc.astype(str) + "|" + h3}
+
+
+def static_averages(src, q, smooth=20):
+    pv = (src.partner + src.veh).values
+    est = np.zeros(len(src))
+    for g in np.unique(pv):
+        m = pv == g
+        est[m] = np.polyval(np.polyfit(src.dist_km.values[m], src.delivery_minutes.values[m], 1), src.dist_km.values[m])
+    v = np.log(src.delivery_minutes.values / est)
+    ks, kq, out = _static_keys(src), _static_keys(q), {}
+    for n in ks:
+        g = pd.DataFrame({"k": ks[n].values, "v": v}).groupby("k").v.agg(["sum", "size", "std"])
+        out["st_" + n] = pd.Series(kq[n].values).map(g["sum"] / (g["size"] + smooth)).fillna(0).values
+        if n == "tid":
+            out["st_sd"] = pd.Series(kq[n].values).map(g["std"]).values
+    return pd.DataFrame(out)[STATIC_COLS]
+
+
+def features_v7(q, hist, q_is_hist=False, ids=True):
+    from sklearn.model_selection import KFold
+    X = features_v6(q, hist, q_is_hist, True, ids)
+    if q_is_hist:
+        S = np.zeros((len(q), len(STATIC_COLS)))
+        for ia, ib in KFold(5, shuffle=True, random_state=2).split(q):
+            S[ib] = static_averages(hist.iloc[ia], q.iloc[ib]).values
+    else:
+        S = static_averages(hist, q).values
+    for j, c in enumerate(STATIC_COLS):
+        X[c] = S[:, j]
     return X

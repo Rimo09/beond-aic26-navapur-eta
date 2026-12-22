@@ -4,9 +4,9 @@ Orders with the same partner, vehicle and age can belong to several riders. They
   1. movement: a rider's next restaurant is usually close to their last drop,
   2. timing: how long after the previous order the next one comes,
   3. the rating wave: every rider's rating is centre + 0.06 * sin(2 pi day / 63 + phase).
-No delivery times are used. Each order is assigned with the orders placed before it only ("online"
-labels). The per-rider constants (home area, wave, number of riders per group) are learned from the
-order details of the whole period.
+No delivery times are used, only the input columns of train + test. The organisers' ruling of 22 Dec
+allows grouping and clustering on the input columns of the whole dataset, so each group is solved as a
+whole. Features built on the riders (position, workload) still look back in time only.
 Deterministic: fixed seeds and a fixed number of starts, no time limits.
 """
 import os
@@ -89,12 +89,12 @@ def _one(k):
     K0 = max(1, round(n / 950))
     best = None
     for K in range(max(1, K0 - 1), K0 + 3):
-        for s in range(1 if K == 1 else (4 if n < 1000 else 20)):
+        for s in range(1 if K == 1 else (4 if n < 1000 else 24)):
             tot, path, on = solve(t[i], A[i], B[i], K, M, r[i], step, starts=1, iters=8, seed=1000 * K + s, width=12)
             score = tot - 12 * len(np.unique(path))
             if best is None or score > best[0]:
-                best = (score, on)
-    return k, i, best[1]
+                best = (score, path, K)
+    return k, i, best[1], round(best[0])
 
 
 def recover_riders(df, workers=4):
@@ -113,6 +113,6 @@ def recover_riders(df, workers=4):
     groups = [k for k in sizes.index if not k.startswith("C")]      # partner C: one rider per group already
     out = g0.astype(object)
     with get_context("spawn").Pool(workers, _init, (G,)) as pool:
-        for k, i, on in pool.imap_unordered(_one, groups):
-            out[i] = [f"{k}_{x}" for x in on]
+        for k, i, path, _ in pool.imap_unordered(_one, groups):
+            out[i] = [f"{k}_{x}" for x in path]
     return out.astype(str)
