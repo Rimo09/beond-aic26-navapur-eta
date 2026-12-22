@@ -11,8 +11,9 @@
 | + true restaurants and rider workload | 5.92 | 5.895 |
 | 21-model blend with similar trips and recovered riders | 5.68 | |
 | First city equation + tree models | 4.86 | 4.87 |
-| City equation of today, alone | 4.57 | |
-| **Final: city equation + tree models** | **4.46** | |
+| Riders from input columns only (`--riders inputs`), one split | 4.55 | |
+| **Same, averaged over ten plausible splits** | **4.50** | |
+| Riders sharpened with training delivery times, one split | 4.46 | |
 
 ## The idea: rebuild the city, then predict
 
@@ -25,7 +26,7 @@ Instead of adding more models, we asked how a delivery time is made in Navapur. 
 ## Key discoveries
 
 1. **A river with three bridges.** Trips that cross one winding line run far too late, except near three points. Riders detour to a bridge, so the straight-line distance is wrong. This was the largest single gain.
-2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against 7.5 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search on these separates 144 riders.
+2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against 7.5 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search separates about 144 riders. For some orders it stays unclear who took them, so we average predictions over ten plausible splits.
 3. **Riders work six-hour shifts,** starting at 7, 9, 11, 16, 18 or 22. Inside the shift they ride about 15% faster, and a rider's first order of the day takes a few minutes longer.
 4. **The kitchen cooks while the rider travels.** The wait is the longer of the two, not their sum. Kitchens slow down from 12:00 to 14:30 and from 19:00 to 22:00, and every extra item adds about 6.5% to the kitchen's time.
 5. **Three evening markets,** about 1 km in radius. From 18:00 to 21:30 on weekdays and 17:00 to 22:00 on weekends, a pickup inside takes 7 to 9 minutes longer and a drop 5 to 6.
@@ -41,7 +42,7 @@ Instead of adding more models, we asked how a delivery time is made in Navapur. 
 This follows the organisers' ruling of 22 December 2026.
 
 * **Static characteristics** (river, buildings, kitchens, rider habits, similar trips) are learned from the whole training set. Training rows always get them out-of-fold, so no order sees its own delivery time.
-* **Grouping** orders into restaurants and buildings uses input columns only. The rider split starts from input columns and is then sharpened with the delivery times of *training* orders, because each rider's speed is a lasting trait. In cross-validation this is redone in every fold without the held-out orders. `--riders inputs` builds a variant that never uses delivery times for the split.
+* **Grouping** orders into restaurants and buildings uses input columns only. With `--riders inputs` the rider split also uses input columns only. The default setting sharpens it with the delivery times of *training* orders, because each rider's speed is a lasting trait; in cross-validation this is redone in every fold without the held-out orders.
 * **Time-dependent states** look back only. Whether today is slow is inferred from orders already *delivered* when the order is placed. A festival is inferred from orders already *placed* and *delivered*. Rider position and workload use earlier orders only. Raw date columns are not given to the final models. Noisy orders and erratic riders count less while the trees learn.
 * Test delivery times are never available or used, and there is no external data and no hand labelling.
 
@@ -62,7 +63,8 @@ This follows the organisers' ruling of 22 December 2026.
 ```
 pip install -r requirements.txt
 # put train.csv and test.csv in data/
-python src/train_city.py --data data --out outputs     # about 2 hours on 4 CPU cores
+python src/train_city.py --data data --out outputs --riders inputs     # riders from input columns only, about 1.5 hours on 4 CPU cores
+python src/train_city.py --data data --out outputs_speed               # riders also from training delivery times, about 2.5 hours
 ```
 
 This writes `outputs/submission.csv`. Seeds are fixed. Validation is 5-fold shuffled KFold (seed 42); train and test cover the same dates. The river map is learned once from all training orders (about 30 numbers from 77,382 orders). With an earlier version of the equation, learning it without the held-out fold gave nearly the same map and score.
