@@ -274,10 +274,12 @@ def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, ne
     """Other splits that are nearly as likely as `first`. Which rider took an order is sometimes unclear, most of all for
     partner B's riders without an age, so predictions are averaged over these instead of trusting a single split.
     Each member takes one of the best solutions found near `first` and assigns the orders a little random
-    noise. Without delivery times (minutes all NaN) only movement, timing and ratings are used."""
+    noise. Without delivery times (minutes all NaN) only movement, timing and ratings are used.
+    Returns two versions of every member. `hidden`: each training order was assigned without its own delivery time, for when
+    that order is predicted. `seen`: assigned with it, for when the order only helps to learn about its rider."""
     t, G, rows = _setup(d, minutes, base, ride)
     groups = [k for k in rows if not k.startswith("C")]
-    out = [np.asarray(first).astype(object).copy() for _ in range(members)]
+    out, seen = [[np.asarray(first).astype(object).copy() for _ in range(members)] for _ in range(2)]
     with get_context("spawn").Pool(workers, _init, (G,)) as pool:
         found = {k: [] for k in groups}
         start = [(k, rows[k], pd.factorize(first[rows[k]])[0]) for k in groups]
@@ -299,7 +301,13 @@ def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, ne
         known = np.isfinite(minutes)
         for (k, i, block, path), (_, m) in zip(pool.imap(_final, [j for j, _ in jobs]), jobs):
             use = (~known[i]) if block < 0 else (known[i] & (np.arange(len(i)) % 5 == block))          # the same slots that were hidden
-            out[m][i[use]] = [f"{k}_{x}" for x in path[use]]
-    for o in out:
-        _number(o, rows, groups)
-    return [o.astype(str) for o in out]
+            names = np.array([f"{k}_{x}" for x in path], object)
+            out[m][i[use]] = names[use]
+            if block < 0:
+                seen[m][i] = names
+    for h, s in zip(out, seen):
+        for k in groups:                # number riders by first appearance; the same rider keeps one name in both versions
+            i = rows[k]
+            code = {v: f"{k}_{j}" for j, v in enumerate(pd.unique(h[i]))}
+            h[i], s[i] = [[code.setdefault(v, f"{k}_{len(code)}") for v in q[i]] for q in (h, s)]
+    return [o.astype(str) for o in out], [o.astype(str) for o in seen]

@@ -64,22 +64,29 @@ def split_riders(d, m, a, y, f):
 
 
 def all_splits(d, m, a, y, f):
-    """The best rider split and nine others that are nearly as likely. The equation is averaged over all of them, because
-    for some orders it stays unclear which rider took them."""
+    """Ten rider splits that are nearly as likely as each other. The equation is averaged over all of them, because for some
+    orders it stays unclear which rider took them. Returns two versions, see `other_splits`."""
+    own = d.k_tid.values.astype(str)
     if SPLIT_BY_INPUTS_ONLY:                # the same for every fold: no delivery time is involved
         f = os.path.join(os.path.dirname(f), "inputs_others.npy")
     if not os.path.exists(f):
         minutes = np.full(len(d), np.nan)
         if SPLIT_BY_INPUTS_ONLY:
             ride = base = np.ones(len(d))
+            np.save(f, np.array(other_splits(d, own, minutes, base, ride)[0]))
         else:
             minutes[a] = y[a]
             ride, base = City(d, m).fit(a, y[a]).average_rider()
-        np.save(f, np.array(other_splits(d, d.k_tid.values.astype(str), minutes, base, ride)))
-    return [d.k_tid.values.astype(str), *np.load(f)]
+            np.save(f, np.array(other_splits(d, own, minutes, base, ride, members=10)))
+    if SPLIT_BY_INPUTS_ONLY:
+        t = [own, *np.load(f)]
+        return t, t
+    return np.load(f)
 
 
-def equation(d, m, tid, a, y, rows):
+def equation(d, m, hidden, seen, a, y, rows):
+    tid = seen.copy()
+    tid[rows] = hidden[rows]            # an order's own delivery time must not choose its rider while it is predicted
     return City(add_tracked_riders(d, tid), m).fit(a, y).predict().iloc[rows].reset_index(drop=True)
 
 
@@ -96,8 +103,8 @@ def fold_data(d, m, a, q, y, f):
         return pd.read_pickle(f)
     inner = list(KFold(5, shuffle=True, random_state=3).split(a))
     d = split_riders(d, m, a, y, f.replace(".pkl", "_riders.npy"))
-    tids = all_splits(d, m, a, y, f.replace(".pkl", "_others.npy"))
-    r = Parallel(4)(delayed(equation)(d, m, t, *w) for t in tids for w in [(a[u], y[a[u]], a[v]) for u, v in inner] + [(a, y[a], q)])
+    splits = list(zip(*all_splits(d, m, a, y, f.replace(".pkl", "_others.npy"))))
+    r = Parallel(4)(delayed(equation)(d, m, h, s, *w) for h, s in splits for w in [(a[u], y[a[u]], a[v]) for u, v in inner] + [(a, y[a], q)])
     r = [average(r[j::6]) for j in range(6)]
     Ea = pd.concat([e.set_index(v) for e, (_, v) in zip(r[:5], inner)]).sort_index()
     hist = d.iloc[a].copy()
