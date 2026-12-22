@@ -197,12 +197,13 @@ def _shuffle(path, seed):
 
 
 def _final(job):
-    """Assign with the winner's parameters: block 0..4 hides that block's delivery times, block -1 hides none."""
-    k, i, b, block, noise, seed = job
+    """Assign with the winner's parameters: block 0..4 hides the delivery times of the orders in that block (`slot`), block
+    -1 hides none."""
+    k, i, b, slot, block, noise, seed = job
     G = _G
     y = G["y"][i].copy()
     if block >= 0:
-        y[i % 5 == block] = np.nan
+        y[slot == block] = np.nan
     t, A, B, r = (G[c][i] for c in ("t", "A", "B", "r"))
     rate = rll_of(r, t / 1440, b[3], .1 if k[0] == "A" else .5)
     E, late, since = _evidence(t, y, G["base"][i], G["ride"][i], b[4], b[5])
@@ -260,7 +261,7 @@ def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shu
                     best[k] = (s, b)
             if verbose:
                 print("  shuffle", turn, {k: round(best[k][0]) for k in hard}, flush=True)
-        fin = [(k, rows[k], best[k][1], q, 0, 0) for k in groups for q in range(-1, 5)]
+        fin = [(k, rows[k], best[k][1], rows[k] % 5, q, 0, 0) for k in groups for q in range(-1, 5)]
         for k, i, block, path in pool.imap(_final, fin):
             known = np.isfinite(minutes[i])
             m = (~known) if block < 0 else (known & (i % 5 == block))
@@ -293,10 +294,11 @@ def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, ne
         for k in groups:
             q = sorted(found[k], key=lambda v: -v[0])
             q = [v for j, v in enumerate(q) if v[0] > q[0][0] - near and (j == 0 or v[0] < q[j - 1][0] - .5)]
-            jobs += [((k, rows[k], q[m % len(q)][1], block, noise, 100 + m), m) for m in range(members) for block in range(-1, 5)]
+            slot = np.arange(len(rows[k])) % 5
+            jobs += [((k, rows[k], q[m % len(q)][1], slot, block, noise, 100 + m), m) for m in range(members) for block in range(-1, 5)]
         known = np.isfinite(minutes)
         for (k, i, block, path), (_, m) in zip(pool.imap(_final, [j for j, _ in jobs]), jobs):
-            use = (~known[i]) if block < 0 else (known[i] & (np.arange(len(i)) % 5 == block))
+            use = (~known[i]) if block < 0 else (known[i] & (np.arange(len(i)) % 5 == block))          # the same slots that were hidden
             out[m][i[use]] = [f"{k}_{x}" for x in path[use]]
     for o in out:
         _number(o, rows, groups)
