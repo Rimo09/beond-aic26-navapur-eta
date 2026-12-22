@@ -1,0 +1,143 @@
+"""Rebuild the submission from train.csv and test.csv.
+
+    python src/train_city.py --data data --out outputs
+
+1. Clean the data and recover restaurants, buildings and riders (navapur_features.py, rider_tracker.py).
+2. Learn the river and its bridges from the training delivery times (city_equation.py).
+3. 5-fold CV (KFold, shuffle, seed 42). In every fold the city equation is fitted on the fold's training orders, and
+   tree models learn what it still misses. Training rows get the equation's prediction out-of-fold (inner 5 folds),
+   so no order ever sees its own delivery time.
+4. Refit on all training orders with 1.1 x the mean best iteration, then blend with non-negative least squares.
+
+Steps are cached in --out, so an interrupted run continues where it stopped. The river map and the riders are cached
+too; delete river_map.json and tid.npy to derive them again.
+"""
+import argparse, json, os, time
+import numpy as np, pandas as pd
+import catboost as cb, lightgbm as lgb
+from joblib import Parallel, delayed
+from scipy.optimize import nnls
+from sklearn.model_selection import KFold
+from navapur_features import (clean, add_real_riders, add_drop_clusters, add_workload, add_true_restaurants,
+                              add_tracked_riders, features_v7, fit_residual, residuals)
+from city_equation import City, find_river
+
+MODELS = {              # name: (family, target, seed)
+    "cat_res_s1": ("cat", "res", 1),        # minutes missed by the equation
+    "cat_log_s2": ("cat", "log", 2),        # log(minutes / equation)
+    "cat_res_s3": ("cat", "res", 3),
+    "lgb_res_s1": ("lgb", "res", 1),
+}
+DATE_COLS = ["doy", "dom"]      # dropped: with them, trees could learn one day's slowness from that day's later orders
+ROUTE_COLS = ["path", "cross", "detour", "bridge", "side_a", "side_b"]
+rmse = lambda p, y: float(np.sqrt(np.mean((p - y) ** 2)))
+
+
+def load(data, out):
+    tr, te = [clean(pd.read_csv(os.path.join(data, f))) for f in ("train.csv", "test.csv")]
+    te["delivery_minutes"] = np.nan
+    d = add_real_riders(add_drop_clusters(add_workload(add_true_restaurants(pd.concat([tr, te], ignore_index=True)))))
+    f = os.path.join(out, "tid.npy")
+    if not os.path.exists(f):
+        from rider_tracker import recover_riders
+        np.save(f, recover_riders(d))
+    return add_tracked_riders(d, np.load(f, allow_pickle=True)).reset_index(drop=True), len(tr)
+
+
+def equation(d, m, a, y, rows):
+    return City(d, m).fit(a, y).predict().iloc[rows].reset_index(drop=True)
+
+
+def fold_data(d, m, a, q, y, f):
+    """Feature tables for training rows a and query rows q; the equation's columns are out-of-fold inside a."""
+    if os.path.exists(f):
+        return pd.read_pickle(f)
+    inner = list(KFold(5, shuffle=True, random_state=3).split(a))
+    r = Parallel(4)([delayed(equation)(d, m, a[u], y[a[u]], a[v]) for u, v in inner] + [delayed(equation)(d, m, a, y[a], q)])
+    Ea = pd.concat([e.set_index(v) for e, (_, v) in zip(r[:5], inner)]).sort_index()
+    hist = d.iloc[a].copy()
+    hist["resid"] = residuals(hist, fit_residual(hist))
+    route = pd.DataFrame({"r_" + c: np.asarray(v) for c, v in City(d, m).route.items()})
+    out = []
+    for rows, own, E in ((a, True, Ea), (q, False, r[5])):
+        X = features_v7(d.iloc[rows], hist, own, ids=True).reset_index(drop=True).drop(columns=DATE_COLS, errors="ignore")
+        out.append(pd.concat([X, route.iloc[rows].reset_index(drop=True), E.reset_index(drop=True)], axis=1))
+    pd.to_pickle(out, f)
+    return out
+
+
+def fit_predict(fam, target, seed, Xa, ya, Xb, yb=None, n=None, threads=4):
+    ea, eb = Xa["eq"].values, Xb["eq"].values
+    enc, dec = ((lambda y, e: y - e), (lambda z: eb + z)) if target == "res" else ((lambda y, e: np.log(y / e)), (lambda z: eb * np.exp(z)))
+    cats = [c for c in Xa if not pd.api.types.is_numeric_dtype(Xa[c])]
+    A, B = Xa.copy(), Xb.copy()
+    if fam == "cat":
+        for c in cats:
+            A[c], B[c] = A[c].astype(str), B[c].astype(str)
+        p = dict(iterations=n or 8000, learning_rate=.06, depth=6, l2_leaf_reg=10, random_seed=seed, verbose=0,
+                 thread_count=threads, allow_writing_files=False)
+        if n:
+            return dec(cb.CatBoostRegressor(**p).fit(A, enc(ya, ea), cat_features=cats).predict(B)), n
+        m = cb.CatBoostRegressor(**p, od_type="Iter", od_wait=250).fit(A, enc(ya, ea), cat_features=cats, eval_set=(B, enc(yb, eb)))
+        return dec(m.predict(B)), m.get_best_iteration() + 1
+    for c in cats:
+        if c in ("rest_id", "drop_id"):          # too many levels for LightGBM; the equation already carries them
+            A, B = A.drop(columns=c), B.drop(columns=c)
+        else:
+            u = sorted(A[c].astype(str).unique())
+            A[c], B[c] = pd.Categorical(A[c].astype(str), u), pd.Categorical(B[c].astype(str), u)
+    p = dict(n_estimators=n or 8000, learning_rate=.03, num_leaves=15, min_child_samples=100, subsample=.8, subsample_freq=1,
+             colsample_bytree=.5, cat_smooth=50, reg_lambda=10, random_state=seed, verbose=-1, n_jobs=threads, deterministic=True)
+    if n:
+        return dec(lgb.LGBMRegressor(**p).fit(A, enc(ya, ea)).predict(B)), n
+    m = lgb.LGBMRegressor(**p).fit(A, enc(ya, ea), eval_set=[(B, enc(yb, eb))], callbacks=[lgb.early_stopping(250, verbose=False)])
+    return dec(m.predict(B)), m.best_iteration_
+
+
+def main(data, out, only=None):
+    os.makedirs(out, exist_ok=True)
+    P = lambda f: os.path.join(out, f)
+    d, ntr = load(data, out)
+    y = d.delivery_minutes.values[:ntr]
+    everyone = np.arange(ntr)
+    if not os.path.exists(P("river_map.json")):
+        json.dump(find_river(d, everyone, y), open(P("river_map.json"), "w"))
+    m = json.load(open(P("river_map.json")))
+    folds = list(KFold(5, shuffle=True, random_state=42).split(everyone))
+    eq = np.zeros(ntr)
+    for f, (a, b) in enumerate(folds):
+        eq[b] = fold_data(d, m, a, b, y, P(f"fold{f}.pkl"))[1]["eq"].values
+    print(f"city equation alone: CV RMSE {rmse(eq, y):.4f}", flush=True)
+    Xa, Xt = fold_data(d, m, everyone, np.arange(ntr, len(d)), y, P("full.pkl"))
+    for name in only or MODELS:
+        if os.path.exists(P(f"city_{name}.npz")):
+            continue
+        t0, spec, oof, its = time.time(), MODELS[name], np.zeros(ntr), []
+        for f, (a, b) in enumerate(folds):
+            A, B = pd.read_pickle(P(f"fold{f}.pkl"))
+            oof[b], it = fit_predict(*spec, A, y[a], B, y[b])
+            its.append(it)
+            print(f"  {name} fold {f}: rmse {rmse(oof[b], y[b]):.4f}, iters {it}", flush=True)
+        n = int(np.mean(its) * 1.1)
+        test, _ = fit_predict(*spec, Xa, y, Xt, n=n)
+        np.savez(P(f"city_{name}.npz"), oof=oof, test=test)
+        print(f"{name}: CV RMSE {rmse(oof, y):.4f}, final iters {n}, {time.time() - t0:.0f}s", flush=True)
+    if only:
+        return
+    z = {k: np.load(P(f"city_{k}.npz")) for k in MODELS}
+    O = np.column_stack([eq] + [z[k]["oof"] for k in MODELS])
+    T = np.column_stack([Xt["eq"].values] + [z[k]["test"] for k in MODELS])
+    w, _ = nnls(O, y)
+    cv = rmse(O @ w, y)
+    sub = pd.DataFrame({"id": d.id.values[ntr:], "delivery_minutes": np.round(np.clip(T @ w, y.min(), y.max()), 3)})
+    sub.to_csv(P("submission.csv"), index=False)
+    json.dump(dict(weights=dict(zip(["equation", *MODELS], map(float, w))), cv_rmse=cv, equation_cv=rmse(eq, y)), open(P("blend_city.json"), "w"), indent=1)
+    print("weights", dict(zip(["equation", *MODELS], w.round(3))), f"CV RMSE {cv:.4f}")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default="data")
+    ap.add_argument("--out", default="outputs")
+    ap.add_argument("--only", nargs="*")
+    main(**vars(ap.parse_args()))
