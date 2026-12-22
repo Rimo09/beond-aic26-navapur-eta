@@ -198,7 +198,7 @@ def _shuffle(path, seed):
 
 def _final(job):
     """Assign with the winner's parameters: block 0..4 hides that block's delivery times, block -1 hides none."""
-    k, i, b, block = job
+    k, i, b, block, noise, seed = job
     G = _G
     y = G["y"][i].copy()
     if block >= 0:
@@ -206,17 +206,32 @@ def _final(job):
     t, A, B, r = (G[c][i] for c in ("t", "A", "B", "r"))
     rate = rll_of(r, t / 1440, b[3], .1 if k[0] == "A" else .5)
     E, late, since = _evidence(t, y, G["base"][i], G["ride"][i], b[4], b[5])
+    if noise:
+        g = np.random.default_rng([seed, block + 1]).gumbel(0, noise, E.shape)
+        E, late = E + g, late + g
     return k, i, block, beam(t, A, B, len(b[4]), G["M"], b[2], rate + E, 30, rate + late, since)[0]
 
 
-def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shuffles=6, workers=4, verbose=True):
-    """first: riders from recover_riders. minutes: delivery minutes, NaN for every order that must not be used.
-    base, ride: the equation's minutes for an average rider, split into the fixed part and the ride."""
+def _setup(d, minutes, base, ride):
     t = d.tmin.values.astype(float)
     A, B = np.c_[d.restaurant_lat * 111, d.restaurant_lon * 106.4], np.c_[d.drop_lat * 111, d.drop_lon * 106.4]
     g0 = (d.partner + "_" + d.veh + "_" + d.rider_age.fillna(-1).astype(int).astype(str)).values.astype(str)
     rows = {k: (lambda i: i[np.argsort(t[i], kind="stable")])(np.where(g0 == k)[0]) for k in np.unique(g0)}
     G = dict(t=t, A=A, B=B, r=d.rider_rating.values, y=minutes, base=base, ride=ride, M=Move([(t[rows[k]], A[rows[k]], B[rows[k]]) for k in CLEAN]))
+    return t, G, rows
+
+
+def _number(out, rows, groups):
+    """Number each group's riders by first appearance, so equal splits get equal names."""
+    for k in groups:
+        i = rows[k]
+        out[i] = [f"{k}_{x}" for x in pd.factorize(out[i])[0]]
+
+
+def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shuffles=6, workers=4, verbose=True):
+    """first: riders from recover_riders. minutes: delivery minutes, NaN for every order that must not be used.
+    base, ride: the equation's minutes for an average rider, split into the fixed part and the ride."""
+    t, G, rows = _setup(d, minutes, base, ride)
     groups = groups or [k for k in rows if not k.startswith("C")]
     jobs = []
     for k in groups:
@@ -245,12 +260,44 @@ def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shu
                     best[k] = (s, b)
             if verbose:
                 print("  shuffle", turn, {k: round(best[k][0]) for k in hard}, flush=True)
-        fin = [(k, rows[k], best[k][1], q) for k in groups for q in range(-1, 5)]
+        fin = [(k, rows[k], best[k][1], q, 0, 0) for k in groups for q in range(-1, 5)]
         for k, i, block, path in pool.imap(_final, fin):
             known = np.isfinite(minutes[i])
             m = (~known) if block < 0 else (known & (i % 5 == block))
             out[i[m]] = [f"{k}_{x}" for x in path[m]]
-    for k in groups:                # number each group's riders by first appearance, so equal splits get equal names
-        i = rows[k]
-        out[i] = [f"{k}_{x}" for x in pd.factorize(out[i])[0]]
+    _number(out, rows, groups)
     return out.astype(str)
+
+
+def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, near=40., workers=4):
+    """Other splits that are nearly as likely as `first`. Which rider took an order is sometimes unclear, most of all for
+    partner B's riders without an age, so predictions are averaged over these instead of trusting a single split.
+    Each member takes one of the best solutions found near `first` and assigns the orders a little random
+    noise. Without delivery times (minutes all NaN) only movement, timing and ratings are used."""
+    t, G, rows = _setup(d, minutes, base, ride)
+    groups = [k for k in rows if not k.startswith("C")]
+    out = [np.asarray(first).astype(object).copy() for _ in range(members)]
+    with get_context("spawn").Pool(workers, _init, (G,)) as pool:
+        found = {k: [] for k in groups}
+        start = [(k, rows[k], pd.factorize(first[rows[k]])[0]) for k in groups]
+        jobs = [(k, i, lab.max() + 1, 0, lab) for k, i, lab in start]
+        for turn in range(turns):
+            for k, i, lab in start:
+                if lab.max() > 0:
+                    mixed = [_shuffle(lab, 7000 + 100 * turn + s) for s in range(8 if k.endswith("-1") else 1)]
+                    jobs += [(k, i, m.max() + 1, 0, m) for m in mixed]
+        jobs.sort(key=lambda j: -len(j[1]) * j[2])
+        for k, s, b in pool.imap(_one, jobs):
+            found[k].append((s, b))
+        jobs = []
+        for k in groups:
+            q = sorted(found[k], key=lambda v: -v[0])
+            q = [v for j, v in enumerate(q) if v[0] > q[0][0] - near and (j == 0 or v[0] < q[j - 1][0] - .5)]
+            jobs += [((k, rows[k], q[m % len(q)][1], block, noise, 100 + m), m) for m in range(members) for block in range(-1, 5)]
+        known = np.isfinite(minutes)
+        for (k, i, block, path), (_, m) in zip(pool.imap(_final, [j for j, _ in jobs]), jobs):
+            use = (~known[i]) if block < 0 else (known[i] & (np.arange(len(i)) % 5 == block))
+            out[m][i[use]] = [f"{k}_{x}" for x in path[use]]
+    for o in out:
+        _number(o, rows, groups)
+    return [o.astype(str) for o in out]

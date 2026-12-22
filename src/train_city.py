@@ -23,7 +23,7 @@ from sklearn.model_selection import KFold
 from navapur_features import (clean, add_real_riders, add_drop_clusters, add_workload, add_true_restaurants,
                               add_tracked_riders, features_v7, fit_residual, residuals)
 from city_equation import City, find_river
-from rider_speed import recover_with_speed
+from rider_speed import recover_with_speed, other_splits
 
 MODELS = {              # name: (family, target, seed, tree size)
     "cat_res_s1": ("cat", "res", 1, 6),         # minutes missed by the equation
@@ -63,8 +63,31 @@ def split_riders(d, m, a, y, f):
     return add_tracked_riders(d, np.load(f))
 
 
-def equation(d, m, a, y, rows):
-    return City(d, m).fit(a, y).predict().iloc[rows].reset_index(drop=True)
+def all_splits(d, m, a, y, f):
+    """The best rider split and nine others that are nearly as likely. The equation is averaged over all of them, because
+    for some orders it stays unclear which rider took them."""
+    if SPLIT_BY_INPUTS_ONLY:                # the same for every fold: no delivery time is involved
+        f = os.path.join(os.path.dirname(f), "inputs_others.npy")
+    if not os.path.exists(f):
+        minutes = np.full(len(d), np.nan)
+        if SPLIT_BY_INPUTS_ONLY:
+            ride = base = np.ones(len(d))
+        else:
+            minutes[a] = y[a]
+            ride, base = City(d, m).fit(a, y[a]).average_rider()
+        np.save(f, np.array(other_splits(d, d.k_tid.values.astype(str), minutes, base, ride)))
+    return [d.k_tid.values.astype(str), *np.load(f)]
+
+
+def equation(d, m, tid, a, y, rows):
+    return City(add_tracked_riders(d, tid), m).fit(a, y).predict().iloc[rows].reset_index(drop=True)
+
+
+def average(E):
+    """Mean over the rider splits, plus the best split's own prediction and how much the splits disagree."""
+    out = sum(E) / len(E)
+    out["eq_main"], out["eq_spread"] = E[0]["eq"], np.std([e["eq"].values for e in E], axis=0)
+    return out
 
 
 def fold_data(d, m, a, q, y, f):
@@ -73,7 +96,9 @@ def fold_data(d, m, a, q, y, f):
         return pd.read_pickle(f)
     inner = list(KFold(5, shuffle=True, random_state=3).split(a))
     d = split_riders(d, m, a, y, f.replace(".pkl", "_riders.npy"))
-    r = Parallel(4)([delayed(equation)(d, m, a[u], y[a[u]], a[v]) for u, v in inner] + [delayed(equation)(d, m, a, y[a], q)])
+    tids = all_splits(d, m, a, y, f.replace(".pkl", "_others.npy"))
+    r = Parallel(4)(delayed(equation)(d, m, t, *w) for t in tids for w in [(a[u], y[a[u]], a[v]) for u, v in inner] + [(a, y[a], q)])
+    r = [average(r[j::6]) for j in range(6)]
     Ea = pd.concat([e.set_index(v) for e, (_, v) in zip(r[:5], inner)]).sort_index()
     hist = d.iloc[a].copy()
     hist["resid"] = residuals(hist, fit_residual(hist))
