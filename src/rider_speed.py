@@ -17,7 +17,7 @@ from rider_tracker import GE, Move, rll_of, fit_wave, CLEAN
 
 STARTS, SHIFT = (7, 9, 11, 16, 18, 22), 5.75
 FASTER, BUSY = -.155, 2.2            # rides are 14% shorter inside the shift, and orders come 2.2 times as often
-FIRST = 3.                           # extra minutes of the first order of a shift
+FIRST = 3.                           # extra minutes of a rider's first order since their latest shift began
 SPEED_SD = .22            # how much riders differ in log speed
 _G = {}
 
@@ -116,7 +116,7 @@ def _speed_fit(t, y, base, ride, H):
     if ok.sum() < 15:
         return n, False
     yy, rr, best, gap = y[ok], ride[ok], None, np.r_[np.inf, np.diff(t)]
-    late = [base + FIRST * ((((t / 60 - u) % 24) < SHIFT) & (gap > (t / 60 - u) % 24 * 60)) for u in STARTS]
+    late = [base + FIRST * (gap > (t / 60 - u) % 24 * 60) for u in STARTS]
     for err, f in ((False, 1.), (True, .45)):
         for u in range(len(STARTS)):
             c, bb = n.copy(), late[u][ok]

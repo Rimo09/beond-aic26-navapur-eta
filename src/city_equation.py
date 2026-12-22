@@ -25,7 +25,7 @@ ROUNDS = 2
 SLOW_DROP = .19, 8., 1.7      # share of slow buildings, their extra minutes, and how much these differ
 BIG = 40                    # only drop points with at least this many orders are buildings; none of the small ones is slow
 HOPS = (.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10)
-SMOOTH = 3.                 # sharpness of 'the later of kitchen and rider'
+SMOOTH = 5.                 # sharpness of 'the later of kitchen and rider'
 STARTS = (7, 9, 11, 16, 18, 22)
 SHIFT, SHIFT_EDGE = 5.75, .25                    # hours of a rider's shift; orders of the last minutes are only partly in it
 DINNER = (19., 22.)          # dinner-only rush of some kitchens, found by moving each edge until the error stopped falling
@@ -296,10 +296,10 @@ class City:
         return pd.Series(s.rider).map(s.starts).values.astype(float)
 
     def first_of_shift(s, start):
-        """1 for a rider's first order inside a shift. Uses only the times of the rider's earlier orders."""
+        """1 for a rider's first order since their latest shift began, even if it comes after the shift. Uses only the times of the rider's earlier orders."""
         rel = (s.tmin / 60 - start) % 24
         since = np.nan_to_num(s.d.ago1.values.astype(float), nan=1e6) / 60      # hours since the rider's previous order
-        return ((rel < SHIFT) & (since > rel)).astype(float)
+        return (since > rel).astype(float)
 
     def set_shift(s, start):
         s.start = start
@@ -312,12 +312,12 @@ class City:
         s._set_reach()
 
     def _set_reach(s):
-        # where the rider comes from: distance to the last drop, by situation
-        state = np.where(s.first > 0, 3, np.where(s.ago >= 9, 2, np.where(s.shift > 0, 1, 0)))
-        lh = np.log(s.hop)
+        # where the rider comes from: distance to the last drop, by situation. A rider back from a long break starts anew
+        fresh = (s.first > 0) & (s.ago >= 9)
+        state = np.where(fresh, 4, np.where(s.first > 0, 3, np.where(s.ago >= 9, 2, np.where(s.shift > 0, 1, 0))))
         near = np.digitize(s.hop, HOPS)
         n = len(HOPS) + 1
-        s.reach = sp.hstack([_col(np.ones(s.n)), _col(lh), _times(_onehot(s.ago), 1 - s.first), _dummies(state, 4), _dummies(state * n + near, 4 * n)]).tocsr()
+        s.reach = sp.hstack([_col(np.ones(s.n)), _col(np.log(s.hop) * ~fresh), _onehot(s.ago), _dummies(state, 5), _dummies(state * n + near, 5 * n)]).tocsr()
         s.reach_lam = np.r_[1e-3, 4, np.full(s.reach.shape[1] - 2, 4.)]
 
     def fit(s, a, y, quick=False):

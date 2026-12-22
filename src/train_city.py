@@ -25,14 +25,15 @@ from navapur_features import (clean, add_real_riders, add_drop_clusters, add_wor
 from city_equation import City, find_river
 from rider_speed import recover_with_speed
 
-MODELS = {              # name: (family, target, seed)
-    "cat_res_s1": ("cat", "res", 1),        # minutes missed by the equation
-    "cat_log_s2": ("cat", "log", 2),        # log(minutes / equation)
-    "cat_res_s3": ("cat", "res", 3),
-    "lgb_res_s1": ("lgb", "res", 1),
+MODELS = {              # name: (family, target, seed, tree size)
+    "cat_res_s1": ("cat", "res", 1, 6),         # minutes missed by the equation
+    "cat_ratio_s2": ("cat", "ratio", 2, 6),     # share missed by the equation
+    "lgb_res_s1": ("lgb", "res", 1, 31),
+    "lgb_ratio_s2": ("lgb", "ratio", 2, 15),
 }
 DATE_COLS = ["doy", "dom"]      # dropped: with them, trees could learn one day's slowness from that day's later orders
 ROUTE_COLS = ["path", "cross", "detour", "bridge", "side_a", "side_b"]
+SPLIT_BY_INPUTS_ONLY = False    # --riders inputs: group riders from input columns alone, never from delivery times
 rmse = lambda p, y: float(np.sqrt(np.mean((p - y) ** 2)))
 
 
@@ -49,6 +50,8 @@ def load(data, out):
 
 def split_riders(d, m, a, y, f):
     """Sharpen the rider split with the delivery times of training rows a (never those of the other rows)."""
+    if SPLIT_BY_INPUTS_ONLY:
+        return d
     if not os.path.exists(f):
         minutes = np.full(len(d), np.nan)
         minutes[a] = y[a]
@@ -83,19 +86,33 @@ def fold_data(d, m, a, q, y, f):
     return out
 
 
-def fit_predict(fam, target, seed, Xa, ya, Xb, yb=None, n=None, threads=4):
+def trust(X, y):
+    """How much each training order counts: long orders vary more, and so do the orders of erratic riders. Weighing them
+    less keeps the average right and lets the trees see small effects."""
+    var = 1.6 ** 2 + (.088 * X["eq"].values) ** 2
+    z = pd.DataFrame({"k": X["rider_id"].astype(str).values, "z": (y - X["eq"].values) ** 2 / var})
+    g = z.groupby("k")["z"].agg(["sum", "count"])
+    w = 1 / (var * z.k.map((g["sum"] + 20) / (g["count"] + 20)).clip(lower=.8).values)
+    return w / w.mean()
+
+
+def fit_predict(fam, target, seed, size, Xa, ya, Xb, yb=None, n=None, threads=4):
     ea, eb = Xa["eq"].values, Xb["eq"].values
-    enc, dec = ((lambda y, e: y - e), (lambda z: eb + z)) if target == "res" else ((lambda y, e: np.log(y / e)), (lambda z: eb * np.exp(z)))
+    sa, sb = (np.ones(len(ea)), np.ones(len(eb))) if target == "res" else (ea, eb)      # the target is (y - equation) / scale
+    za, wa = (ya - ea) / sa, trust(Xa, ya) * sa ** 2 / np.mean(sa ** 2)
+    zb = None if yb is None else (yb - eb) / sb
+    dec = lambda z: eb + z * sb
     cats = [c for c in Xa if not pd.api.types.is_numeric_dtype(Xa[c])]
     A, B = Xa.copy(), Xb.copy()
     if fam == "cat":
         for c in cats:
             A[c], B[c] = A[c].astype(str), B[c].astype(str)
-        p = dict(iterations=n or 8000, learning_rate=.06, depth=6, l2_leaf_reg=10, random_seed=seed, verbose=0,
+        p = dict(iterations=n or 8000, learning_rate=.06, depth=size, l2_leaf_reg=10, random_seed=seed, verbose=0,
                  thread_count=threads, allow_writing_files=False)
         if n:
-            return dec(cb.CatBoostRegressor(**p).fit(A, enc(ya, ea), cat_features=cats).predict(B)), n
-        m = cb.CatBoostRegressor(**p, od_type="Iter", od_wait=250).fit(A, enc(ya, ea), cat_features=cats, eval_set=(B, enc(yb, eb)))
+            return dec(cb.CatBoostRegressor(**p).fit(A, za, cat_features=cats, sample_weight=wa).predict(B)), n
+        m = cb.CatBoostRegressor(**p, od_type="Iter", od_wait=250).fit(
+            cb.Pool(A, za, cat_features=cats, weight=wa), eval_set=cb.Pool(B, zb, cat_features=cats, weight=sb ** 2))
         return dec(m.predict(B)), m.get_best_iteration() + 1
     for c in cats:
         if c in ("rest_id", "drop_id"):          # too many levels for LightGBM; the equation already carries them
@@ -103,11 +120,12 @@ def fit_predict(fam, target, seed, Xa, ya, Xb, yb=None, n=None, threads=4):
         else:
             u = sorted(A[c].astype(str).unique())
             A[c], B[c] = pd.Categorical(A[c].astype(str), u), pd.Categorical(B[c].astype(str), u)
-    p = dict(n_estimators=n or 8000, learning_rate=.03, num_leaves=15, min_child_samples=100, subsample=.8, subsample_freq=1,
-             colsample_bytree=.5, cat_smooth=50, reg_lambda=10, random_state=seed, verbose=-1, n_jobs=threads, deterministic=True)
+    p = dict(n_estimators=n or 8000, learning_rate=.03, num_leaves=size, min_child_samples=100, subsample=.8, subsample_freq=1,
+             colsample_bytree=.3, cat_smooth=50, reg_lambda=10, random_state=seed, verbose=-1, n_jobs=threads, deterministic=True)
     if n:
-        return dec(lgb.LGBMRegressor(**p).fit(A, enc(ya, ea)).predict(B)), n
-    m = lgb.LGBMRegressor(**p).fit(A, enc(ya, ea), eval_set=[(B, enc(yb, eb))], callbacks=[lgb.early_stopping(250, verbose=False)])
+        return dec(lgb.LGBMRegressor(**p).fit(A, za, sample_weight=wa).predict(B)), n
+    m = lgb.LGBMRegressor(**p).fit(A, za, sample_weight=wa, eval_set=[(B, zb)], eval_sample_weight=[sb ** 2],
+                                   callbacks=[lgb.early_stopping(250, verbose=False)])
     return dec(m.predict(B)), m.best_iteration_
 
 
@@ -157,4 +175,7 @@ if __name__ == "__main__":
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="outputs")
     ap.add_argument("--only", nargs="*")
-    main(**vars(ap.parse_args()))
+    ap.add_argument("--riders", choices=["speed", "inputs"], default="speed")
+    args = vars(ap.parse_args())
+    SPLIT_BY_INPUTS_ONLY = args.pop("riders") == "inputs"
+    main(**args)
