@@ -9,12 +9,14 @@
    so no order ever sees its own delivery time.
 4. Refit on all training orders with 1.1 x the mean best iteration, then blend with non-negative least squares.
 
-Steps are cached in --out, so an interrupted run continues where it stopped. The river map and the riders are cached
-too; delete river_map.json and tid.npy to derive them again.
+Steps are cached in --out, so an interrupted run continues where it stopped. The river map comes from
+saved/river_map.json; --new-map learns it again.
 """
-import argparse, json, os, time
+import argparse, json, os, shutil, sys, time
 for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ[_v] = "1"        # before numpy loads: several threads add numbers in varying order, which changes the last digits
+if "past" in sys.argv:              # and plain instructions that every processor has, so that Intel, AMD and AVX-512 machines round alike
+    os.environ.update(OPENBLAS_CORETYPE="Prescott", NPY_DISABLE_CPU_FEATURES="X86_V3 X86_V4 AVX512_ICL AVX512_SPR")
 import numpy as np, pandas as pd
 import catboost as cb, lightgbm as lgb
 from joblib import Parallel, delayed
@@ -31,6 +33,9 @@ MODELS = {              # name: (family, target, seed, tree size)
     "lgb_res_s1": ("lgb", "res", 1, 31),
     "lgb_ratio_s2": ("lgb", "ratio", 2, 15),
 }
+# What find_river gave on the computer that made version 7. Processors round the last digits differently, and the search can
+# then settle on a slightly different river, so the map is kept here. --new-map learns it again.
+SAVED_MAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "saved", "river_map.json")
 DATE_COLS = ["doy", "dom"]      # dropped: with them, trees could learn one day's slowness from that day's later orders
 ROUTE_COLS = ["path", "cross", "detour", "bridge", "side_a", "side_b"]
 SPLIT_BY_INPUTS_ONLY = False    # --riders inputs: group riders from input columns alone, never from delivery times
@@ -167,12 +172,14 @@ def fit_predict(fam, target, seed, size, Xa, ya, Xb, yb=None, n=None, threads=4)
     return dec(m.predict(B)), m.best_iteration_
 
 
-def main(data, out, only=None):
+def main(data, out, only=None, new_map=False):
     os.makedirs(out, exist_ok=True)
     P = lambda f: os.path.join(out, f)
     d, ntr = load(data, out)
     y = d.delivery_minutes.values[:ntr]
     everyone = np.arange(ntr)
+    if not os.path.exists(P("river_map.json")) and os.path.exists(SAVED_MAP) and not new_map:
+        shutil.copy(SAVED_MAP, P("river_map.json"))
     if not os.path.exists(P("river_map.json")):
         json.dump(find_river(d, everyone, y), open(P("river_map.json"), "w"))
     m = json.load(open(P("river_map.json")))
@@ -213,6 +220,7 @@ if __name__ == "__main__":
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="outputs")
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--new-map", action="store_true", help="learn the river map again instead of using saved/river_map.json")
     ap.add_argument("--riders", choices=["speed", "inputs", "past"], default="speed")
     args = vars(ap.parse_args())
     riders = args.pop("riders")
