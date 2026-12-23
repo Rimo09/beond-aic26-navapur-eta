@@ -62,7 +62,7 @@ This follows the organisers' ruling of 22 December 2026.
 ## Reproduce
 
 ```
-pip install -r requirements.txt
+pip install -r requirements.txt        # requirements-exact.txt has the versions we used
 # put train.csv and test.csv in data/
 python src/train_city.py --data data --out outputs --riders inputs     # riders from input columns only, about 1.5 hours on 4 CPU cores
 python src/train_city.py --data data --out outputs_speed               # riders also from training delivery times, about 2.5 hours
@@ -70,4 +70,7 @@ python src/train_city.py --data data --out outputs_speed               # riders 
 
 This writes `outputs/submission.csv`. Seeds are fixed. Validation is 5-fold shuffled KFold (seed 42); train and test cover the same dates. The river map is learned once from all training orders (about 30 numbers from 77,382 orders). With an earlier version of the equation, learning it without the held-out fold gave nearly the same map and score.
 
-`notebooks/navapur_eta.ipynb` walks through the earlier discoveries with charts. `offline/` contains a small tool that predicts one order typed in by hand, or a CSV, with no internet.
+`notebooks/navapur_eta.ipynb` walks through the cleaning, the hidden rules of the city and the validation, with charts. `offline/` contains a small tool that predicts one order typed in by hand, or a CSV, with no internet.
+
+## Acknowledgements
+The analysis and code were written with the help of Claude (Anthropic), an AI assistant. Libraries: NumPy, pandas, SciPy, scikit-learn, LightGBM, CatBoost, Matplotlib. The only data used is the data provided by the organisers.
