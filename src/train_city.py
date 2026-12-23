@@ -34,6 +34,7 @@ MODELS = {              # name: (family, target, seed, tree size)
 DATE_COLS = ["doy", "dom"]      # dropped: with them, trees could learn one day's slowness from that day's later orders
 ROUTE_COLS = ["path", "cross", "detour", "bridge", "side_a", "side_b"]
 SPLIT_BY_INPUTS_ONLY = False    # --riders inputs: group riders from input columns alone, never from delivery times
+PAST_ONLY = False              # --riders past: like speed, but an order's rider never depends on minutes that became known after it was placed
 rmse = lambda p, y: float(np.sqrt(np.mean((p - y) ** 2)))
 
 
@@ -77,14 +78,17 @@ def all_splits(d, m, a, y, f):
         else:
             minutes[a] = y[a]
             ride, base = City(d, m).fit(a, y[a]).average_rider()
-            np.save(f, np.array(other_splits(d, own, minutes, base, ride, members=10)))
+            np.save(f, np.array(other_splits(d, own, minutes, base, ride, members=10, past_only=PAST_ONLY)))
     if SPLIT_BY_INPUTS_ONLY:
         t = [own, *np.load(f)]
         return t, t
     return np.load(f)
 
 
-def equation(d, m, hidden, seen, a, y, rows):
+def equation(d, m, hidden, seen, a, y, rows, past=False):
+    if past:                            # lasting traits from the whole training set, today's position from the past only
+        c = City(add_tracked_riders(d, seen), m).fit(a, y)
+        return c.with_riders(add_tracked_riders(d, hidden)).predict().iloc[rows].reset_index(drop=True)
     tid = seen.copy()
     tid[rows] = hidden[rows]            # an order's own delivery time must not choose its rider while it is predicted
     return City(add_tracked_riders(d, tid), m).fit(a, y).predict().iloc[rows].reset_index(drop=True)
@@ -104,8 +108,10 @@ def fold_data(d, m, a, q, y, f):
     inner = list(KFold(5, shuffle=True, random_state=3).split(a))
     d = split_riders(d, m, a, y, f.replace(".pkl", "_riders.npy"))
     splits = list(zip(*all_splits(d, m, a, y, f.replace(".pkl", "_others.npy"))))
-    r = Parallel(4)(delayed(equation)(d, m, h, s, *w) for h, s in splits for w in [(a[u], y[a[u]], a[v]) for u, v in inner] + [(a, y[a], q)])
+    r = Parallel(4)(delayed(equation)(d, m, h, s, *w, PAST_ONLY) for h, s in splits for w in [(a[u], y[a[u]], a[v]) for u, v in inner] + [(a, y[a], q)])
     r = [average(r[j::6]) for j in range(6)]
+    if PAST_ONLY:
+        d = add_tracked_riders(d, splits[0][0])
     Ea = pd.concat([e.set_index(v) for e, (_, v) in zip(r[:5], inner)]).sort_index()
     hist = d.iloc[a].copy()
     hist["resid"] = residuals(hist, fit_residual(hist))
@@ -207,7 +213,8 @@ if __name__ == "__main__":
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="outputs")
     ap.add_argument("--only", nargs="*")
-    ap.add_argument("--riders", choices=["speed", "inputs"], default="speed")
+    ap.add_argument("--riders", choices=["speed", "inputs", "past"], default="speed")
     args = vars(ap.parse_args())
-    SPLIT_BY_INPUTS_ONLY = args.pop("riders") == "inputs"
+    riders = args.pop("riders")
+    SPLIT_BY_INPUTS_ONLY, PAST_ONLY = riders == "inputs", riders == "past"
     main(**args)

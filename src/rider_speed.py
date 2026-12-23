@@ -31,12 +31,26 @@ def beam(t, A, B, K, M, home, extra, width, late=None, since=None):
     goes by, so a rider who quietly stops taking orders is not free (that bias merged several riders into one).
     extra: evidence of order i under rider k; late: the same if it is the rider's first order of the shift, which is the
     case when the rider's last order is older than `since` minutes."""
-    n = len(t)
-    last, score = np.full((1, K), -1), np.zeros(1)
+    n, step = len(t), _stepper(t, A, B, K, M, home, width)
+    state, tot = (np.full((1, K), -1), np.zeros(1)), 0.
     par, lab = np.zeros((n, width), np.int32), np.zeros((n, width), np.int16)
-    bg = -((A[:, None] - home[None]) ** 2).sum(2) / (2 * M.bs ** 2) - np.log(2 * np.pi * M.bs ** 2)
-    BB, tt, ns, tot = np.vstack([B, [0, 0]]), np.append(t, t[0] - 300.), np.log(2 * np.pi * M.s ** 2), 0.
     for i in range(n):
+        state, pa, k, gain = step(i, state, extra[i], None if late is None else late[i], None if since is None else since[i])
+        tot += gain
+        par[i, :len(pa)], lab[i, :len(pa)] = pa, k
+    path, j = np.zeros(n, np.int16), 0
+    for i in range(n - 1, -1, -1):
+        path[i], j = lab[i, j], par[i, j]
+    return path, None, tot
+
+
+def _stepper(t, A, B, K, M, home, width):
+    """One step of the beam: add order i to every split that is still in the running and keep the best ones."""
+    bg = -((A[:, None] - home[None]) ** 2).sum(2) / (2 * M.bs ** 2) - np.log(2 * np.pi * M.bs ** 2)
+    BB, tt, ns = np.vstack([B, [0, 0]]), np.append(t, t[0] - 300.), np.log(2 * np.pi * M.s ** 2)
+
+    def step(i, state, extra, late, since):
+        last, score = state
         gap = t[i] - tt[last]
         b = np.searchsorted(GE, gap)
         cost = M.H0[b] + M.h[b] * (gap - M.lo[b])
@@ -45,7 +59,7 @@ def beam(t, A, B, K, M, home, extra, width, late=None, since=None):
             c = np.searchsorted(GE, g)
             cost = cost - M.H0[c] - M.h[c] * (g - M.lo[c])
         d2 = ((A[i] - BB[last]) ** 2).sum(2)
-        ll = np.where(last < 0, bg[i], np.logaddexp(M.lw[b] - d2 / (2 * M.s ** 2) - ns, M.l1[b] + bg[i])) + M.lh[b] + (extra[i] if late is None else np.where(gap > since[i], late[i], extra[i]))
+        ll = np.where(last < 0, bg[i], np.logaddexp(M.lw[b] - d2 / (2 * M.s ** 2) - ns, M.l1[b] + bg[i])) + M.lh[b] + (extra if late is None else np.where(gap > since, late, extra))
         S = (score[:, None] - cost.sum(1)[:, None] + ll).ravel()
         m = min(width * 3, len(S))
         top = np.argpartition(-S, m - 1)[:m]
@@ -55,14 +69,9 @@ def beam(t, A, B, K, M, home, extra, width, late=None, since=None):
         nl[np.arange(m), k] = i
         _, u = np.unique(nl, axis=0, return_index=True)
         u = np.sort(u)[:width]
-        last, ss = nl[u], S[top][u]
-        tot += ss[0]
-        score = ss - ss[0]
-        par[i, :len(u)], lab[i, :len(u)] = pa[u], k[u]
-    path, j = np.zeros(n, np.int16), 0
-    for i in range(n - 1, -1, -1):
-        path[i], j = lab[i, j], par[i, j]
-    return path, None, tot
+        ss = S[top][u]
+        return (nl[u], ss - ss[0]), pa[u], k[u], ss[0]
+    return step
 
 
 def _harm(t):
@@ -213,6 +222,49 @@ def _final(job):
     return k, i, block, beam(t, A, B, len(b[4]), G["M"], b[2], rate + E, 30, rate + late, since)[0]
 
 
+PAST_CUT, PAST_LOOK = 60., 480.        # minutes
+
+
+def _past(job):
+    """Assign every order with the winner's parameters (each rider's lasting traits), using only delivery times that were
+    known when the order was placed: the day is cut into hours, and the orders of an hour are assigned with the minutes of
+    orders delivered before that hour began. Later orders, up to 8 hours on, count with their input columns only."""
+    k, i, b, noise, seed = job
+    G = _G
+    t, A, B, r, y, base, ride = (G[c][i] for c in ("t", "A", "B", "r", "y", "base", "ride"))
+    rate = rll_of(r, t / 1440, b[3], .1 if k[0] == "A" else .5)
+    if noise:
+        rate = rate + np.random.default_rng([seed, 0]).gumbel(0, noise, rate.shape)
+    (E1, L1, since), (E0, L0, _) = [_evidence(t, v, base, ride, b[4], b[5]) for v in (y, np.full(len(y), np.nan))]
+    E1, L1, E0, L0 = [rate + v for v in (E1, L1, E0, L0)]
+    n, K, width = len(t), len(b[4]), 30
+    step, state, saved, back = _stepper(t, A, B, K, G["M"], b[2], width), (np.full((1, K), -1), np.zeros(1)), [], []
+    for q in range(n):                                   # all delivery times; only states before the cut are ever used below
+        saved.append(state)
+        state, pa, c, _ = step(q, state, E1[q], L1[q], since[q])
+        back.append((pa, c))
+    whole, j = np.zeros(n, np.int16), 0
+    for q in range(n - 1, -1, -1):
+        whole[q], j = back[q][1][j], back[q][0][j]
+    end, hour, path = np.where(np.isfinite(y), t + y, -np.inf), t // PAST_CUT, np.zeros(n, np.int16)
+    for h in np.unique(hour):
+        i0, i1 = np.searchsorted(hour, h), np.searchsorted(hour, h, "right")
+        open_ = np.flatnonzero(end[:i0] >= h * PAST_CUT)              # on the road at the cut: their minutes are not known yet
+        q0, q1 = open_[0] if len(open_) else i0, np.searchsorted(t, t[i1 - 1] + PAST_LOOK, "right")
+        state, back = saved[q0], []
+        for q in range(q0, q1):
+            e, l = (E1, L1) if end[q] < h * PAST_CUT else (E0, L0)
+            state, pa, c, _ = step(q, state, e[q], l[q], since[q])
+            back.append((pa, c))
+        j = 0
+        for q in range(q1 - 1, i0 - 1, -1):
+            pa, c = back[q - q0]
+            if q < i1:
+                path[q] = c[j]
+            j = pa[j]
+    return k, i, whole, path
+
+
 def _setup(d, minutes, base, ride):
     t = d.tmin.values.astype(float)
     A, B = np.c_[d.restaurant_lat * 111, d.restaurant_lon * 106.4], np.c_[d.drop_lat * 111, d.drop_lon * 106.4]
@@ -270,7 +322,7 @@ def recover_with_speed(d, first, minutes, base, ride, groups=None, starts=6, shu
     return out.astype(str)
 
 
-def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, near=40., workers=4):
+def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, near=40., workers=4, past_only=False):
     """Other splits that are nearly as likely as `first`. Which rider took an order is sometimes unclear, most of all for
     partner B's riders without an age, so predictions are averaged over these instead of trusting a single split.
     Each member takes one of the best solutions found near `first` and assigns the orders a little random
@@ -296,8 +348,15 @@ def other_splits(d, first, minutes, base, ride, members=9, noise=.3, turns=3, ne
         for k in groups:
             q = sorted(found[k], key=lambda v: -v[0])
             q = [v for j, v in enumerate(q) if v[0] > q[0][0] - near and (j == 0 or v[0] < q[j - 1][0] - .5)]
+            if past_only:
+                jobs += [((k, rows[k], q[m % len(q)][1], noise, 100 + m), m) for m in range(members)]
+                continue
             slot = np.arange(len(rows[k])) % 5
             jobs += [((k, rows[k], q[m % len(q)][1], slot, block, noise, 100 + m), m) for m in range(members) for block in range(-1, 5)]
+        if past_only:
+            for (k, i, whole, path), (_, m) in zip(pool.imap(_past, [j for j, _ in jobs]), jobs):
+                out[m][i], seen[m][i] = [f"{k}_{x}" for x in path], [f"{k}_{x}" for x in whole]
+            return [o.astype(str) for o in out], [o.astype(str) for o in seen]
         known = np.isfinite(minutes)
         for (k, i, block, path), (_, m) in zip(pool.imap(_final, [j for j, _ in jobs]), jobs):
             use = (~known[i]) if block < 0 else (known[i] & (np.arange(len(i)) % 5 == block))          # the same slots that were hidden

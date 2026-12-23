@@ -350,6 +350,18 @@ class City:
         s.nride = X[0].shape[1]
         return s
 
+    def with_riders(s, d):
+        """The fitted equation with other riders for the orders (table d): each rider keeps the traits learned in `fit`."""
+        names, start = pd.unique(s.rider), pd.Series(s.starts)
+        c = pd.Index(names).get_indexer(d.k_tid.values.astype(str))
+        i = np.flatnonzero(c >= 0)                    # a rider without any learned trait counts as average
+        s.d, s.rider = d, d.k_tid.values.astype(str)
+        s.o["rider"] = sp.csr_matrix((np.ones(len(i)), (i, c[i])), shape=(s.n, len(names)))
+        s.hop = np.nan_to_num(d.hop1.values.astype(float), nan=5.).clip(.05, 20)
+        s.ago = pd.cut(np.nan_to_num(d.ago1.values.astype(float), nan=1e6), [-1, 10, 20, 30, 40, 50, 60, 80, 120, 240, 1e9], labels=False)
+        s.set_shift(pd.Series(s.rider).map(start).fillna(start.mode()[0]).values.astype(float))
+        return s
+
     def average_rider(s):
         """Ride and fixed minutes of every order for an average rider, on the day's true state (only to learn riders)."""
         t, o, R = s.t.copy(), s.o, 0
