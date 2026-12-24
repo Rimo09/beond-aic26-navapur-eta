@@ -74,7 +74,6 @@ Our second file is v5, with a score of 4.465 in our own test and 4.468 on the pu
 | `src/river_map_reference.json` | The saved river and bridges |
 | `tests/check_past_only.py` | Checks that later delivery times never change an earlier order's rider |
 | `notebooks/navapur_eta.ipynb` | The discoveries, with charts |
-| `src/pipeline.py`, `offline/` | Older versions, not used for the final file |
 
 ## Acknowledgement
 
