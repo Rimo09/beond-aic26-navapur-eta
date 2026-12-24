@@ -28,10 +28,10 @@ Instead of adding more models, we asked how a delivery time is made in Navapur. 
 ## Key discoveries
 
 1. **A river with three bridges.** Trips that cross one winding line run far too late, except near three points. Riders detour to a bridge, so the straight-line distance is wrong. This was the largest single gain.
-2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against 7.5 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search separates about 140 riders. For some orders it stays unclear who took them, so we average predictions over ten plausible splits.
+2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against more than 8 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search separates about 140 riders. For some orders it stays unclear who took them, so we average predictions over ten plausible splits.
 3. **Riders work six-hour shifts,** starting at 7, 9, 11, 16, 18 or 22. Inside the shift they ride about 15% faster, and a rider's first order of the day takes a few minutes longer.
 4. **The kitchen cooks while the rider travels.** The wait is the longer of the two, not their sum. Kitchens slow down from 12:00 to 14:30 and from 19:00 to 22:00, and every extra item adds about 6.5% to the kitchen's time.
-5. **Three evening markets,** about 1 km in radius. From 18:00 to 21:30 on weekdays and 17:00 to 22:00 on weekends, a pickup inside takes 7 to 9 minutes longer and a drop 5 to 6.
+5. **Three evening markets,** about 1 km in radius. From 18:00 to 21:30 on weekdays and 17:00 to 22:00 on weekends, a pickup or a drop inside takes about 7 minutes longer.
 6. **Slow buildings.** About one in five drop points with 40 or more orders adds about 8 minutes. The others add nothing.
 7. **Slow days are on or off.** On 19 of 120 days every ride takes about 1.5 times longer, all day.
 8. **Festival evenings.** On 6 days, 5 to 10 pm brings about 2.5 times the usual orders and every delivery is later.
