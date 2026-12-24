@@ -13,7 +13,7 @@
 | First city equation + tree models | 4.86 | 4.87 |
 | Riders from input columns only (`--riders inputs`), one split | 4.55 | |
 | **Same, averaged over ten plausible splits** | **4.50** | |
-| **Riders sharpened with only the training delivery times known when each order was placed** (`--riders past`), ten splits | **4.45** | |
+| **Riders sharpened with only the training delivery times known when each order was placed** (`--riders past`), ten splits | **4.45** | **4.466** |
 | Riders sharpened with training delivery times, one split | 4.46 | |
 | Same, averaged over ten plausible splits | 4.42 | |
 
