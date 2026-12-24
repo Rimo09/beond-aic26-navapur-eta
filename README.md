@@ -13,7 +13,7 @@
 | First city equation + tree models | 4.86 | 4.87 |
 | Riders from input columns only (`--riders inputs`), one split | 4.55 | |
 | **Same, averaged over ten plausible splits** | **4.50** | |
-| **Riders sharpened with only the training delivery times known when each order was placed** (`--riders past`), ten splits | **4.45** | **4.466** |
+| **Riders sharpened with only the training delivery times known when each order was placed** (`--riders past`), ten splits | **4.449** | **4.466** |
 | Riders sharpened with training delivery times, one split | 4.46 | |
 | Same, averaged over ten plausible splits | 4.42 | |
 
@@ -28,16 +28,16 @@ Instead of adding more models, we asked how a delivery time is made in Navapur. 
 ## Key discoveries
 
 1. **A river with three bridges.** Trips that cross one winding line run far too late, except near three points. Riders detour to a bridge, so the straight-line distance is wrong. This was the largest single gain.
-2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (about 2.5 km from their last drop, against more than 8 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search separates about 140 riders. For some orders it stays unclear who took them, so we average predictions over ten plausible splits.
-3. **Riders work six-hour shifts,** starting at 7, 9, 11, 16, 18 or 22. Inside the shift they ride about 15% faster, and a rider's first order of the day takes a few minutes longer.
-4. **The kitchen cooks while the rider travels.** The wait is the longer of the two, not their sum. Kitchens slow down from 12:00 to 14:30 and from 19:00 to 22:00, and every extra item adds about 6.5% to the kitchen's time.
-5. **Three evening markets,** about 1 km in radius. From 18:00 to 21:30 on weekdays and 17:00 to 22:00 on weekends, a pickup or a drop inside takes about 7 minutes longer.
-6. **Slow buildings.** About one in five drop points with 40 or more orders adds about 8 minutes. The others add nothing.
-7. **Slow days are on or off.** On 19 of 120 days every ride takes about 1.5 times longer, all day.
-8. **Festival evenings.** On 6 days, 5 to 10 pm brings about 2.5 times the usual orders and every delivery is later.
+2. **Riders can be recovered without IDs.** Orders go to riders who are already nearby (typically 2.6 km from their last drop, against 8.7 km for a random order), each rating drifts in a 63-day wave, and each rider has their own speed. A beam search separates 144 riders. For some orders it stays unclear who took them, so we average predictions over ten plausible splits.
+3. **Riders work six-hour shifts,** starting at 7, 9, 11, 16, 18 or 22. Inside the shift a ride takes about 16% less time than outside it, and a rider's first order of the day takes about 3 minutes longer.
+4. **The kitchen cooks while the rider travels.** The wait is the longer of the two, not their sum. Kitchens slow down from 12:00 to 14:30 and from 19:00 to 22:00, and every extra item adds about 6% to the kitchen's time.
+5. **Three evening markets,** about 1 km in radius. From 18:00 to 21:30 on weekdays and 17:00 to 22:00 on weekends, a pickup inside takes 6.8 minutes longer and a drop 6.7.
+6. **Slow buildings.** 74 of the 400 drop points with 40 or more orders add 8.2 minutes. The others add nothing.
+7. **Slow days are on or off.** On 19 of 120 days every ride takes 1.52 times as long, all day.
+8. **Festival evenings.** On 6 days, 5 to 10 pm brings 2.3 times the usual orders and every delivery is later.
 9. **Eight erratic riders.** On about a third of their orders the ride is about 5 times slower. We found nothing that predicts which, so this sets a floor. For them we predict the average.
-10. **Three partner systems were merged,** visible in the `order_time` format. Partner C logs UTC (+5:30 fixes it) and its deliveries take about 10 minutes longer at every distance.
-11. **Restaurant coordinates are jittered by about 9 m.** Clustering recovers 408 real restaurants. Twelve vehicle and eleven payment spellings collapse to four each.
+10. **Three partner systems were merged,** visible in the `order_time` format. Partner C logs UTC (+5:30 fixes it) and at the same distance its deliveries take about 13 minutes longer than partner A's and 11 longer than B's.
+11. **Restaurant coordinates are jittered by about 10 m.** Clustering recovers 408 real restaurants. Twelve vehicle and eleven payment spellings collapse to four each.
 
 ## What each feature is allowed to see
 
@@ -71,7 +71,7 @@ python src/train_city.py --data data --out outputs_speed               # riders 
 python src/train_city.py --data data --out outputs_past --riders past   # the same, but only delivery times known when each order was placed, about 3 hours
 ```
 
-This writes `outputs/submission.csv`. Seeds are fixed. Validation is 5-fold shuffled KFold (seed 42); train and test cover the same dates. The river map is learned once from all training orders (about 30 numbers from 77,382 orders). With an earlier version of the equation, learning it without the held-out fold gave nearly the same map and score.
+This writes `outputs/submission.csv`. Seeds are fixed. Validation is 5-fold shuffled KFold (seed 42); train and test cover the same dates. The river map is learned once from all training orders (55 numbers from 77,382 orders: 49 river points and 3 bridges). With an earlier version of the equation, learning it without the held-out fold gave nearly the same map and score.
 
 **What to expect from a rebuild.** Processors round the last digits differently, and small differences grow in the river search and in the tree models. So the first two commands give a close score on another computer, but not an identical file. On a second computer, the version from input columns scored 4.496 with the saved map and 4.506 with `--new-map`, against 4.501 originally. The default version scored 4.432 with `--new-map`, against 4.417. `--riders past` limits the arithmetic to basic processor instructions to reduce this. Two full builds on one computer gave identical files; we have not tested it on a second computer.
 
