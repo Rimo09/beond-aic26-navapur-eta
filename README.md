@@ -61,7 +61,7 @@ This takes about 3 hours on 4 CPU cores and writes `outputs/submission.csv`, our
 
 Two full builds on one computer gave identical files. On another computer the score should be close, but the file can differ slightly, because processors round differently. The build starts from our saved river map (55 numbers, learned from the training orders). Add `--new-map` to learn it again.
 
-Our second file is v5, with a score of 4.465 in our own test and 4.468 on the public board. To rebuild it: `git checkout 678224f`, copy `src/river_map_reference.json` to `outputs_v5/river_map.json`, and run `python src/train_city.py --data data --out outputs_v5`. In v5, a delivery that finishes later the same day can change the rider of an earlier order (3% to 4% of orders). v9 removes this.
+Our second file is v5, with a score of 4.465 in our own test and 4.468 on the public board. To rebuild it: `git checkout b8acf8a`, copy `src/river_map_reference.json` to `outputs_v5/river_map.json`, and run `python src/train_city.py --data data --out outputs_v5`. In v5, a delivery that finishes later the same day can change the rider of an earlier order (3% to 4% of orders). v9 removes this.
 
 ## What is in this repository
 
